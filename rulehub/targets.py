@@ -1,4 +1,5 @@
 """各工具的生成物渲染 校验与写入"""
+from . import lean
 import hashlib
 import json
 import os
@@ -45,6 +46,7 @@ def skill(rule, scoped_hint, limit=1000):
 
 
 def render_claude(rules):
+    rules = lean.project(rules)
     files = {}
     for r in rules:
         if r.kind == "always":
@@ -58,20 +60,27 @@ def render_claude(rules):
 
 
 def render_codex(rules):
+    rules = lean.project(rules)
     return {f"skills/{sid(r)}/SKILL.md": skill(r, True, 500) for r in rules if r.kind != "always"}
 
 
 def agents_block(rules):
+    rules = lean.project(rules)
     parts = ["## 规则体系（rule-hub 生成 请改规则源 勿手改）", ""]
     for r in rules:
         if r.kind == "always":
             parts += [f"### {r.id}", r.body.strip(), ""]
+    if lean.enabled():
+        parts.append("按需分册见 skills/rs-*/SKILL.md，按任务读取原文。")
+        parts += [f"- {sid(r)}" for r in rules if r.kind != "always"]
+        return "\n".join(parts)
     parts.append("### 按需技能")
     parts += [f"- {sid(r)}：{desc(r, True)}" for r in rules if r.kind != "always"]
     return "\n".join(parts)
 
 
 def render_cursor(rules):
+    rules = lean.project(rules)
     files = {}
     for r in rules:
         front = f"globs: {','.join(r.globs)}" if r.kind == "scoped" else f"description: {desc(r, limit=300)}"
@@ -81,6 +90,7 @@ def render_cursor(rules):
 
 
 def render_paste(rules):
+    rules = lean.project(rules)
     body = "\n\n".join(f"【{r.id}】\n{r.body.strip()}" for r in rules if r.kind == "always")
     return {"rulehub/user-rules-paste.txt": "# 粘贴到 Cursor Settings → Rules → User Rules\n\n" + body + "\n"}
 
