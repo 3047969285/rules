@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from . import targets as T, quality, release, __version__
+from . import targets as T, privacy, quality, release, __version__
 from . import audit, files as managed, enforcers, experiment, export, history, launchd, package, status, task
 from .config import config, read_violations, reviewers, trial_rules
 from .importer import ImportFailed, import_file
@@ -399,10 +399,16 @@ def cmd_package(args):
 
 
 def register_checks(sub):
-    reader = sub.add_parser("quality", help="只读检查指定 Python 和 Java 文件的函数长度")
+    reader = sub.add_parser("quality", help="只读检查函数长度、结构与复用线索")
     reader.add_argument("files", nargs="+")
     reader.add_argument("--changed", action="store_true", help="仅检查所列文件相对 Git HEAD 改动的函数，新文件全检")
+    reader.add_argument("--checkstyle-report", metavar="XML", help="读取本次 Java 检查报告，仅提示")
     reader.set_defaults(fn=quality.command)
+    local = sub.add_parser("privacy", help="本地扫描标准输入或 Git 暂存新增行，不显示原文")
+    inputs = local.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--stdin", action="store_true")
+    inputs.add_argument("--staged", metavar="REPO")
+    local.set_defaults(fn=privacy.command)
     git_check = sub.add_parser("git-check", help="只读核对指定个人 GitHub 仓库和分支，联网读取远端")
     git_check.add_argument("--repo", default=".")
     git_check.add_argument("--personal", required=True, metavar="OWNER/REPO")

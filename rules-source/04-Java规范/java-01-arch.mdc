@@ -17,6 +17,8 @@ Controller → Service → ServiceImpl → Mapper → XML
 | Mapper | 数据访问 | 写业务判断 |
 | model | 纯数据结构 | 写业务方法 |
 
+`rulehub quality` 会提示常见的 Controller 直接查库、服务层反向调用 Controller 和循环内逐条查询。沿调用链确认真实依赖，区分数据访问与 DTO 转换。静态提示不能证明存在慢查询。
+
 ## 产出物最小化
 - 只新增满足需求的最少 Java 类与 XML；禁止无意义包装类与中间层
 - 禁止写入无用文件、临时脚本、过程说明、`.bak/.tmp`

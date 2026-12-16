@@ -31,13 +31,38 @@ Codex 在 `.rulehub-manifest.json` 中单独保存 `AGENTS.md#rulehub` 的受管
 ### `rulehub list`
 输出 `类别<TAB>id<TAB>globs`。
 
-### `rulehub quality [--changed] FILE...`
+### `rulehub quality [--changed] [--checkstyle-report XML] FILE...`
 
-只读检查显式列出的 UTF-8 文件。用 Python AST 和 Java 结构扫描定位函数与构造器。计数从声明首行到函数结束行，含空行、注释及结束括号，排除声明前的文档和装饰器。超过 60 行退出 1。无法解析的 Python 或不支持的后缀退出 2。Java 扫描适用于常见声明，不能证明所有语法均被识别。Java 写后检查复用同一规则给出全文件提示。
+仅读取明确列出的 UTF-8 源文件。函数、方法和构造器从声明第一行到结束行计数，含内部空行、注释和结束括号，不计前置注解、文档或装饰器。60 行允许，超长返回 1。解析失败、缺少必需的解析器、指定的报告不可用或格式不支持返回 2。仅有复核提示时返回 0，仍需逐项读代码。
 
-`--changed` 只检查所列文件中与 Git HEAD 相比发生变化的函数，包括已暂存和未暂存的变更。新增文件全检，纯删除按删除位置判断。工作区内已有的其他未提交修改也可能被计入。无法读取基线时退出 2，可改用全文件检查。
+`--changed` 使用 Git HEAD 与当前文件对比，覆盖暂存和未暂存变更。新文件全检，纯删除按删除位置判断。未动函数只作比对样本。其他人对同一文件的未提交修改也可能计入。没有可用的 HEAD 时可去掉该参数检查整份文件。
 
-同时检查指定文件中的相同实现与连续私有转发。Python 按语法树比较，Java 保守比较多行正文。仅给出复核位置，不回显正文、不自动合并、不影响退出码。注解、装饰器、事务或权限检查可能使转发具备业务意义。
+| 语言 | 解析与复核范围 |
+|---|---|
+| Python | AST，检查函数长度、结构、相同实现、改名后的相似实现、私有转发链和常见循环数据库调用。内层函数独立计算结构。 |
+| Java | 词法扫描常见声明、构造器与 record。提示与 Python 类似，另查常见 Controller 直接查库和服务层反向调用。复杂注解、匿名类、别名和特殊语法需人工核对。写后 Hook 仍按整个文件提示长度。 |
+| JS、JSX、TS、TSX、MJS、CJS、MTS、CTS | 使用 TypeScript 语法树计算函数、方法、构造器和箭头函数的行数、分支与嵌套。不执行源码、不加载项目配置、不做类型检查。 |
+
+10 个分支或 4 层嵌套开始提示。按语言统计条件、循环、异常分支等结构，不等同于圈复杂度。先考虑提前返回、去重和清晰的分支命名。不要以拆碎函数消除提示。常见三条以上语句的实现会比较参数和局部变量改名后的结构，保留成员、调用名和常量，不能证明业务等价。
+
+前端检查可使用 Node 和独立安装的 TypeScript。只安装到个人工具目录，不改变项目依赖。也可用 `RULEHUB_TYPESCRIPT` 指定受信任的 `lib/typescript.js` 绝对路径。不自动加载被检查项目中的依赖。
+
+```sh
+npm install --prefix "$HOME/.local/share/rulehub/frontend" --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.3
+rulehub quality --changed src/Order.tsx
+```
+
+Java 优先使用本项目生成的 Checkstyle XML 报告。指定报告时，时间不得早于对应源码，文件绝对路径须覆盖所有指定 Java 文件。只读 UTF-8、无实体声明、最多 16 MiB 的 XML。仅显示规则名和行号。时间戳不能证明构建来源，须另核对实际构建及退出码。`--changed` 下报告提示按改动行筛选。无项目配置时可在隔离环境用[参考配置](../config/checkstyle.xml)评估命名和魔法值，不自动写入工程。
+
+```sh
+rulehub quality --changed --checkstyle-report build/reports/checkstyle/main.xml src/main/java/Order.java
+```
+
+### `rulehub privacy --staged REPO` 或 `rulehub privacy --stdin`
+
+在本机扫描指定仓库暂存区相对 HEAD 的新增行，或读取标准输入。输出序号、行号和类别，最多展示 30 项，不回显内容或路径。暂存序号按 Git 禁用重命名检测后新增、修改和类型变化的文件顺序编号。工作区未暂存内容不参与。只处理已授权的输入，不传原文到命令行参数或日志。
+
+检查常见令牌、口令、部分命令行参数、私有 IPv4、邮箱、手机号、疑似证件号和用户目录。占位符与示例仍需核对。未发现返回 0，发现需复核项返回 1，二进制、无法读取、空输入或没有新增行返回 2。仅删除的提交需人工核对。不会自动监听终端、读取命令历史或代替发布前人工检查。
 
 ### `rulehub add FILE --when W [--id ID] [--manual M] [--apply]`
 

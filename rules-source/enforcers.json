@@ -1,7 +1,8 @@
 {
   "java-01-arch": {
     "hooks": [
-      "java_guard(写后): 内部类/枚举/接口"
+      "java_guard(写后): 内部类/枚举/接口",
+      "rulehub quality: 常见的 Controller 直查数据或服务层反向调用提示"
     ],
     "manual": "分层调用链与复用判断靠审查"
   },
@@ -15,8 +16,10 @@
     "manual": "动态 SQL 写法靠审查"
   },
   "java-04-naming-constants": {
-    "manual": "命名与枚举/常量选择靠审查",
-    "gap": "可交给 Checkstyle 机检命名和魔法值 需在具体项目里配置"
+    "hooks": [
+      "rulehub quality --checkstyle-report: 读取项目本次生成的命名、魔法值等检查结果"
+    ],
+    "manual": "无项目报告时逐条复核。枚举、常量与领域命名仍需结合业务判断。"
   },
   "java-05-code-style": {
     "hooks": [
@@ -62,9 +65,9 @@
       "stop_gate: Java 编译",
       "evidence_gate(结束前): 有测试的项目改代码后必须跑过测试",
       "rule_review(仅本轮获授权后外部复核): 声称完成是否有对应验证",
-      "rulehub quality: 显式文件或改动函数的行数，提示相同实现和连续私有转发"
+      "rulehub quality: 函数长度，分支与嵌套，Java 和 Python 的相似实现、私有转发及常见循环查询提示"
     ],
-    "manual": "通读主流程，核对相同实现是否同义、契约和事务是否必需、是否过度拆分。复杂声明和其他语言人工核验。"
+    "manual": "复核职责、权限、事务、真实查询次数及必要封装。Java 复杂声明、未配置解析器的前端工程及其他语言用项目工具或人工确认。"
   },
   "code-first-facts": {
     "hooks": [
@@ -88,10 +91,10 @@
   "security-confidentiality": {
     "hooks": [
       "secret_guard(写前): 私钥、云与代码托管令牌直接拒绝；带密码的连接串、疑似明文口令询问",
+      "rulehub privacy: 显式检查暂存新增行或标准输入中的常见内网 IPv4、个人信息、命令行凭证，不打印命中值",
       "rule_review(仅本轮获授权后外部复核): 回复里的凭证、内网地址、个人信息"
     ],
-    "manual": "最小读取、不外传、个人信息脱敏靠自觉",
-    "gap": "内网地址与个人信息、Bash 命令里的凭证只有复核员抽查 没有确定性检查"
+    "manual": "不自动监控终端。未送检的输入、其他个人信息、隐私语境、附件、二进制和外传边界仍需人工核实。"
   },
   "00-core-digest": {
     "manual": "总纲 由各分规则落实"

@@ -13,6 +13,8 @@ alwaysApply: false
 - 数组写 `String[] args`，禁止 `String args[]`
 - 业务枚举：`XxxStatusEnum`/`XxxTypeEnum`，放项目 enums 包
 
+有项目 Checkstyle 时优先沿用现有配置，用 `rulehub quality --checkstyle-report 报告.xml 文件.java` 读取本次报告。核对真实构建结果。未配置时按本册逐项审查，不自动改项目依赖。魔法值先判断是否表达业务约束，避免给每个数字起无意义的名字。
+
 # 常量与枚举：选择原则（强制）
 
 ## 用枚举（离散类型）
