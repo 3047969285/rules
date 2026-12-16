@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 from . import files
-from .verification import MARKERS, project_root, suite, totals
+from .verification import MARKERS, fresh_reports, incomplete, is_source, is_test_file, project_root, suite, totals
 
 from .config import config, enabled, log_violation, reviewers
 from . import review_run
@@ -322,7 +322,7 @@ def record_run(tpath, kind, cmd, cwd):
     state = load_state(tpath)
     check_previous(tpath, state)
     path = Path(tpath)/(kind + ".json")
-    full, target = suite(cmd, cwd)
+    full, target = suite(cmd, cwd, java_only=True)
     current = source_digest(cwd)
     token = time.time_ns()
     pending = json.dumps({"time": token, "pending": True}).encode()
@@ -343,9 +343,12 @@ def record_run(tpath, kind, cmd, cwd):
     if kind == "red" and (r.returncode in (126,127) or not re.search(
             r"(?i)assertion|failures?:\s*[1-9]|tests? failed|compilation error|cannot find symbol|test.*failed", output)):
         raise TaskError("未发现可复核的测试失败依据，检查命令和环境")
-    if kind == "green" and (r.returncode != 0 or counts.get("failed") or counts.get("passed", 1) <= 0
-                            or re.search(r"(?i)tests are skipped|no tests (?:were )?run|no tests found",output)):
-        raise TaskError(f"绿阶段要求全套测试通过，命令退出码 {r.returncode}：\n" + out)
+    if kind == "green":
+        if r.returncode != 0 or incomplete(output):
+            raise TaskError(f"全套测试失败、跳过或未执行，命令退出码 {r.returncode}\n" + out)
+        counts = counts or fresh_reports(cwd, token)
+        if not counts or counts["failed"] or counts["skipped"] or counts["passed"] <= 0:
+            raise TaskError("未确认本轮有效测试数量，请核对测试输出和本次生成的 JUnit 报告")
     if current != source_digest(cwd):
         raise TaskError("测试过程中源码发生变化，请重新运行")
     data = dict(cmd=review_run.redact(cmd), exit=r.returncode, tail=out, time=time.time(),
@@ -361,6 +364,9 @@ def run_record(tpath, kind):
             return None
         if kind == "green":
             state = load_state(tpath)
+            counts = data.get("totals") or {}
+            if not isinstance(counts, dict) or counts.get("failed") or counts.get("skipped") or not counts.get("passed"):
+                return None
             if not data.get("full") or data.get("project") != sha(os.path.realpath(state["project"])) or (
                     data.get("digest") != source_digest(state["project"])):
                 return None
@@ -483,16 +489,6 @@ def status_lines(tpath):
         rev = state["reviews"].get(nxt)
         lines.append(f"下一阶段评审: {rev['verdict'] if rev else '未评审'}；产物问题: {validate(state['level'], nxt, tpath) or '无'}")
     return lines
-
-
-def is_test_file(path):
-    p = path.replace("\\", "/")
-    return "/src/test/" in p or bool(re.search(r"(Test|Tests|IT)\.java$", p))
-
-
-def is_source(path):
-    norm = path.replace("\\", "/").lower()
-    return norm.endswith((".java", "mapper.xml")) or (norm.endswith(".xml") and "/mapper" in norm)
 
 
 def entry_matches(entry, path, project):

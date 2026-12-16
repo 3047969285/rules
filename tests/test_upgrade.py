@@ -170,6 +170,30 @@ class PipelineSafetyTests(PipelineBase):
         write(self.src(),'class Changed {}')
         self.assertNotEqual(self.t('review','impl')[0],0)
 
+    def test_green_rejects_wrong_runner_empty_and_partial_evidence(self):
+        self.new('小')
+        for cmd in ("pytest", "npm run build test", "mvn test --resume-from=module"):
+            with mock.patch.object(subprocess, "run", side_effect=AssertionError("wrong command")):
+                self.assertEqual(self.t("green", "--cmd", cmd)[0], 2)
+        for output in ("", "BUILD SUCCESS", "Tests run: 2, Failures: 0, Errors: 0, Skipped: 1",
+                       "Tests run: 1, Failures: 1, Errors: 0, Skipped: 0\\nTests run: 1, Failures: 0, Errors: 0, Skipped: 0"):
+            with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output, "")):
+                self.assertEqual(self.t("green", "--cmd", "./mvnw test")[0], 2, output)
+
+    def test_fresh_reports_require_current_complete_xml(self):
+        from rulehub.verification import fresh_reports
+        import time
+        report = Path(self.proj)/"build/test-results/test/TEST-Example.xml"
+        report.parent.mkdir(parents=True)
+        data = '<testsuite tests="1" errors="0" failures="0" skipped="0"><testcase/></testsuite>'
+        report.write_text(data)
+        self.assertEqual(fresh_reports(self.proj, time.time_ns()+10000), {})
+        self.assertEqual(fresh_reports(self.proj, 0)["passed"], 1)
+        for bad in (data[:-12], data.replace('tests="1"', 'tests="4"'),
+                    data.replace('<testcase/>', '<testcase><skipped/></testcase>')):
+            report.write_text(bad)
+            self.assertEqual(fresh_reports(self.proj, 0), {})
+
     def test_green_rejects_non_tests_and_skips(self):
         self.new('小')
         for cmd in ('true','mvn -DskipTests package','./mvnw test -Dtest=Sample','mvn test --help'):

@@ -7,7 +7,7 @@ import sys
 
 from _cfg import changes, enabled, log_violation, reviewers, trial
 from rulehub.experiment import VERDICT_HINT
-from rulehub.verification import project_root, suite
+from rulehub.verification import incomplete, is_source, project_root, suite
 from _secrets import redact
 from stop_gate import obj, outcome
 from rulehub.review_run import ask_reviewer, extract_json
@@ -130,7 +130,7 @@ def find_claim(text):
     return next((m for m in CLAIM.finditer(text) if not NEGATION.search(text[max(0, m.start() - 2):m.start()])), None)
 
 
-def evidence_problem(uses, final, succeeded):
+def evidence_problem(uses, final, succeeded, results):
     """返回 (规则, 说明) 或 None"""
     claim = find_claim(final)
     if not claim:
@@ -145,33 +145,34 @@ def evidence_problem(uses, final, succeeded):
     path = str(edits[-1][1]["input"].get("file_path", ""))
     if not after:
         return "code-first-facts", f"你修改了代码文件（{os.path.basename(path)}）并声称「{claim.group(0)}」，但最后一次修改之后没有运行任何命令验证。请先验证，或改成「未验证」。"
-    checks = [u for u in after if TEST_CMD.search(str((u.get("input") or {}).get("command", "")))]
+    checks = [call for call in after if TEST_CMD.search(str((call.get("input") or {}).get("command", "")))]
     if checks and checks[-1].get("id") not in succeeded:
         return "craft-excellence", "最后一次测试缺少对应的成功结果，请核对退出状态并如实说明。"
-    java = path.endswith((".java", "Mapper.xml")) and not re.search(r"测试.*通过|全过|全部通过", final)
-    if not checks and not java and project_root(path, tests=True):
-        return "craft-excellence", f"{os.path.basename(path)} 所在项目有测试，但最后一次修改之后没有运行测试命令。仓库已有测试必须跑全套，请先运行再声称「{claim.group(0)}」。"
-    if checks and not java:
-        relevant = {}
-        for index, edit in edits:
-            location = edit["input"]["file_path"]
-            if root := project_root(location, tests=True):
-                relevant[root] = index
-        for root, index in relevant.items():
-            found = False
-            for call in uses[index+1:]:
-                if call.get("name") != "Bash":
-                    continue
-                params = call.get("input") or {}
-                command = params.get("command", "")
-                if not TEST_CMD.search(str(command)):
-                    continue
-                cwd = params.get("workdir")
-                whole, directory = suite(command, cwd)
-                if directory == root or (directory is None and not cwd and len(relevant)==1):
-                    found = whole and call.get("id") in succeeded
-            if not found:
-                return "craft-excellence", "缺少改动工程的全套测试成功记录。过滤用例、跳过测试、其他目录的成功不能证明本工程全部通过。"
+    tests_claimed = re.search(r"测试.*通过|全过|全部通过", final)
+    relevant = {}
+    for index, edit in edits:
+        location = edit["input"]["file_path"]
+        root = project_root(location, tests=True)
+        java = is_source(location)
+        if root and (tests_claimed or not java or root in relevant):
+            relevant[root] = index
+    for root, index in relevant.items():
+        found = False
+        for call in uses[index+1:]:
+            if call.get("name") != "Bash":
+                continue
+            params = call.get("input") or {}
+            command = params.get("command", "")
+            if not TEST_CMD.search(str(command)):
+                continue
+            cwd = params.get("workdir")
+            whole, directory = suite(command, cwd)
+            if directory == root or (directory is None and not cwd and len(relevant) == 1):
+                uid = call.get("id")
+                found = whole and uid in succeeded and not incomplete(results.get(uid, ""))
+        if not found:
+            return "craft-excellence", ("改动工程有测试，缺少对应的全套测试成功记录。"
+                                        "零用例、跳过、过滤或其他工程的成功均不能证明本工程全部通过。")
     return None
 
 
@@ -227,7 +228,7 @@ def main():
             if use.get("name") == "Bash":
                 params = use.setdefault("input", {})
                 params["workdir"] = os.path.join(data["cwd"], params.get("workdir") or ".")
-    problem = evidence_problem(uses, final, succeeded)
+    problem = evidence_problem(uses, final, succeeded, results)
     if problem:
         log_violation("evidence_gate", problem[0], problem[1][:120])
         if not trial(problem[0]):

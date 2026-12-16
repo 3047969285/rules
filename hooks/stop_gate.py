@@ -8,8 +8,7 @@ import sys
 
 from _cfg import enabled, in_scope, log_violation, trial
 
-from rulehub.verification import project_root
-SOURCE = re.compile(r"\.java$|mapper\.xml$|/mappers?/.*\.xml$", re.I)
+from rulehub.verification import is_source, project_root
 PATCH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.M)
 BUILD = re.compile(r"(?:mvnw?|gradlew?)(?:\.cmd|\.bat)?$")
 GOALS = {"compile", "test", "package", "verify", "install", "build", "compileJava", "classes"}
@@ -126,7 +125,7 @@ class BuildEvidence:
                 paths = [inp.get("file_path")]
             roots = set()
             for path in paths:
-                if isinstance(path, str) and "\x00" not in path and SOURCE.search("/" + path.replace("\\", "/")):
+                if isinstance(path, str) and "\x00" not in path and is_source(path):
                     full = os.path.join(base, path)
                     if in_scope(full) and (root := project_root(full)):
                         roots.add(root)

@@ -6,9 +6,9 @@
 
 每个函数只做一件事，最多 60 行。主流程按业务顺序组织，优先复用语义相同的公共实现，避免为行数制造转发函数。架构优先选择成熟稳定、满足实际性能要求的方案。详见[代码规范](rules-source/02-安全与执行/craft-excellence.mdc)。
 
-`rulehub --version` 查看工具版本。4.1.0 沿用 V4 入口格式，插件清单仍为 0.10.1。判断安装状态请核对实际文件和客户端 Hook。
+`rulehub --version` 查看工具版本。4.2.0 沿用 V4 入口格式，插件清单仍为 0.10.1。判断安装状态请核对实际文件和客户端 Hook。
 
-- `rulehub quality FILE...` 检查 Python 与常见 Java 方法的行数。复杂声明、职责、复用和可读性还需人工核对。
+- `rulehub quality [--changed] FILE...` 检查指定 Python 与 Java 文件的函数长度。加 `--changed` 只检查相对 Git HEAD 的改动。重复实现和连续私有转发仅提示复核。
 - `rulehub add FILE --id ID --when 触发条件` 预览新增规则。已有分册优先补充原文。见[维护规则](rules-source/00-总纲与清单/rule-maintenance.mdc)和[架构与验收](docs/Architecture.md)。
 - `rulehub audit` 检查入口、分册、生成物和执行方式。测试、信任及真实运行证据分开核对。
 

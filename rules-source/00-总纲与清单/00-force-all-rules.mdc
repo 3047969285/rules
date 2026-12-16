@@ -39,7 +39,8 @@ alwaysApply: false
 
 ## GATE-06 禁止事项
 
-- 默认禁止：无关测试文件、过程文件、业务新 yml、敏感外泄、未经确认的新公共能力（`java-10`/`java-11`）
+- 禁止泄露敏感信息或引入无关文件。配置、产物与测试范围按 java-10-config-boundary.mdc 和 java-11-artifact-boundary.mdc 执行。
+- 任务范围内可直接提取多个调用点共用、语义一致的实现。新增对外契约、跨模块依赖或改变权限边界时重新判级，按项目要求确认。
 - **例外**：java-12-pipeline 分级允许的必要测试及用户明确要求的测试；`agent-exec-minimal` 允许的最终 `.ps1`/可选 `.bat`（非 Java 仓库脚本任务）
 - 禁止用删除未确认功能换取「表面通过」
 

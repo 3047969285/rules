@@ -234,6 +234,36 @@ class CodexAgentsTests(Base):
         self.assertIn("## 我的偏好", text2)
         self.assertIn("改过", text2)
 
+    def test_preserve_changed_managed_block_including_hook_mode(self):
+        self.sync()
+        path = self.path(".codex", "AGENTS.md")
+        manual = T.read(path).replace("### core-always", "### manual")
+        write(path, manual)
+        self.assertEqual(self.sync()[0], 2)
+        self.assertEqual(T.read(path), manual)
+        code, out, _ = run("--source", self.src, "--home", self.home, "sync", "--hook")
+        self.assertEqual(code, 0)
+        self.assertIn("systemMessage", out)
+        run("--source", self.src, "--home", self.home, "sync", "--hook", "--force")
+        self.assertEqual(T.read(path), manual)
+
+    def test_missing_manifest_is_detected_and_matching_files_are_adopted(self):
+        self.sync()
+        args = ("--source", self.src, "--home", self.home)
+        os.remove(self.path(".codex", ".rulehub-manifest.json"))
+        self.assertEqual(run(*args, "audit")[0], 1)
+        self.assertEqual(self.sync()[0], 0)
+        self.assertEqual(run(*args, "check")[0], 0)
+
+    def test_stale_rule_and_handwritten_legacy_are_preserved(self):
+        self.sync()
+        os.remove(os.path.join(self.src, "c", "on-demand.mdc"))
+        self.assertIn("过期", run("--source", self.src, "--home", self.home, "check")[1])
+        file = self.path(".claude", "rules", "rs-custom.md")
+        write(file, "自动生成自示例，含手工补充")
+        self.assertEqual(self.sync()[0], 2)
+        self.assertEqual(T.read(file), "自动生成自示例，含手工补充")
+
     def test_unpaired_markers_refused(self):
         write(self.path(".codex", "AGENTS.md"), T.BEGIN + "\n残缺\n")
         code, _, err = self.sync()
@@ -611,6 +641,10 @@ class PreWriteGuardTests(HookRunner, unittest.TestCase):
         self.assertIn("Pattern.compile", got["permissionDecisionReason"])
         self.assertIn("3:", got["permissionDecisionReason"])
 
+    def test_non_java_test_directories_are_not_java_projects(self):
+        for path in ("/demo/web/src/test/card.test.ts", "/demo/py/src/test/sample.py", "/demo/ui/src/test/data.yaml"):
+            self.assertIsNone(self.pre(path, content="demo"))
+
     def test_clean_content_and_non_java_pass(self):
         self.assertIsNone(self.pre("/p/A.java", content=self.GOOD_JAVA))
         self.assertIsNone(self.pre("/p/notes.md", content=self.BAD_JAVA))
@@ -627,6 +661,12 @@ class PreWriteGuardTests(HookRunner, unittest.TestCase):
         sql = "<mapper><select id=\"a\">select * from t where id = ${id}</select></mapper>"
         self.assertEqual(self.pre("/p/UserMapper.xml", content=sql)["permissionDecision"], "deny")
         self.assertIsNone(self.pre("/p/pom.xml", content="<project>${revision}</project>"))
+
+    def test_mapper_is_recognized_by_directory_or_document_not_substring(self):
+        query = "select * from sample"
+        self.assertIsNone(self.pre("/demo/mapper-tools/sample.xml", content=query))
+        self.assertIsNone(self.pre("/demo/pom.xml", content="<mapperOptions>"+query+"</mapperOptions>"))
+        self.assertEqual(self.pre("/demo/mappers/orders.xml", content=query)["permissionDecision"], "deny")
 
     def test_test_file_still_asks_and_deny_wins(self):
         self.assertEqual(self.pre("/p/src/test/FooTest.java", content=self.GOOD_JAVA)["permissionDecision"], "ask")
@@ -847,6 +887,20 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         turn = [U("修改"), USE("1","Edit",file_path=location), RES("1"),
                 USE("2","Bash",command="./gradlew check",workdir=self.proj), RES("2"), SAY("测试全部通过")]
         self.assertIsNone(self.gate(turn))
+
+    def test_zero_exit_does_not_hide_zero_or_failed_tests(self):
+        for output in ("Ran 0 tests in 0.0s", "Tests run: 3, Failures: 0, Errors: 0, Skipped: 1", "no tests ran"):
+            turn = [U("修改"), USE("1", "Edit", file_path=self.code), RES("1"),
+                    USE("2", "Bash", command="pytest", workdir=self.proj), RES("2", output), SAY("测试全部通过")]
+            self.assertIsNotNone(self.gate(turn), output)
+
+    def test_last_java_edit_does_not_erase_other_project_test_requirements(self):
+        other = os.path.join(self.tmp.name, "api")
+        write(os.path.join(other, "pom.xml"), "<project/>")
+        turn = [U("修改"), USE("1","Edit",file_path=self.code), RES("1"),
+                USE("2","Edit",file_path=os.path.join(other, "Src.java")), RES("2"),
+                USE("3","Bash",command="mvn compile",workdir=other), RES("3"), SAY("已完成")]
+        self.assertIsNotNone(self.gate(turn))
 
     def test_project_bound_full_suite(self):
         for path, blocked in [(self.proj, False), (self.tmp.name, True)]:

@@ -7,7 +7,8 @@ import sys
 
 from _cfg import changes, enabled, in_scope, log_violation, new_text, trial
 from rulehub.quality import issues as length_issues
-from rulehub.task import tests_allowed, project_root
+from rulehub.task import tests_allowed
+from rulehub.verification import is_source, is_test_file, project_root
 
 PUNCT = re.compile(r"[，。、；：！？（）《》“”‘’,.;:!?()\[\]{}\"'`*\-]")
 INNER = re.compile(r"^\s{4,}(?:(?:public|private|protected|static|final|abstract)\s+)*(?:class|enum|interface|record)\s+\w+")
@@ -46,7 +47,7 @@ def log_issues(hook, issues):
 
 
 def is_mapper_xml(path, text):
-    return path.endswith(".xml") and ("mapper" in path.lower() or "<mapper" in text)
+    return path.endswith(".xml") and (is_source(path) or re.search(r"<mapper(?:\s|>)", text))
 
 
 def line_issues(lines, rules, skip_comments):
@@ -103,8 +104,7 @@ def scan_java(lines):
 
 
 def pre(path, tool_input, session_id=""):
-    norm = path.replace("\\", "/")
-    base = os.path.basename(norm)
+    base = os.path.basename(path)
     text = new_text(tool_input)
     violations = []
     if path.endswith(".java"):
@@ -117,7 +117,7 @@ def pre(path, tool_input, session_id=""):
         if enforced:
             return ("deny", "写入前检查未通过（行号相对本次写入的内容）:\n" + "\n".join(enforced[:10]) + "\n请按规则改正后重新写入")
     reasons = []
-    if ("/src/test/" in norm or re.search(r"(Test|Tests|IT)\.java$", base)) and not tests_allowed(path, session_id):
+    if is_test_file(path) and not tests_allowed(path, session_id):
         log_violation("java_guard", "java-11-artifact-boundary", "写测试文件前询问")
         if not trial("java-11-artifact-boundary"):
             reasons.append("测试文件：请核对 java-12 阶段与必要测试授权")

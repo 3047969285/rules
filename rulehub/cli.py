@@ -84,6 +84,8 @@ def always_bytes(rules):
 
 
 def cmd_sync(args):
+    if args.hook and args.force:
+        raise Fatal("自动同步不能强制覆盖手动修改")
     rules, _ = load(args)
     warning = upstream_warning(args)
     if warning:
@@ -399,6 +401,7 @@ def cmd_package(args):
 def register_checks(sub):
     reader = sub.add_parser("quality", help="只读检查指定 Python 和 Java 文件的函数长度")
     reader.add_argument("files", nargs="+")
+    reader.add_argument("--changed", action="store_true", help="仅检查所列文件相对 Git HEAD 改动的函数，新文件全检")
     reader.set_defaults(fn=quality.command)
     git_check = sub.add_parser("git-check", help="只读核对指定个人 GitHub 仓库和分支，联网读取远端")
     git_check.add_argument("--repo", default=".")

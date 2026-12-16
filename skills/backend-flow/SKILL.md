@@ -17,7 +17,7 @@ description: 实际变更 Java、Spring 或 MyBatis 工程时使用，按风险�
 
 ## 代码质量
 
-先检索可复用的公共实现。单一职责、最多 60 行、不得拆碎或压行的口径见 `craft-excellence`。具备工具时用 `rulehub quality 文件...` 检查长度，通读调用链判断复用、语义和性能。小型任务出现标准风险后，确认方案并执行 `rulehub task escalate --reason 原因`。已通过的文档变化时用 `rulehub task reopen 阶段`，从该阶段重新复核。
+先检索可复用的公共实现。单一职责、最多 60 行、不得拆碎或压行的口径见 `craft-excellence`。具备工具时用 `rulehub quality --changed 文件...` 检查改动函数、相同实现与连续转发，非 Git 工程去掉 `--changed`，通读调用链判断复用、语义和性能。小型任务出现标准风险后，确认方案并执行 `rulehub task escalate --reason 原因`。已通过的文档变化时用 `rulehub task reopen 阶段`，从该阶段重新复核。
 
 ## 建立与推进任务
 

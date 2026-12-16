@@ -1,5 +1,7 @@
 """使用临时文件和模拟 Git 输出覆盖交付边界。"""
+import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -131,3 +133,69 @@ class ReadabilityTests(HookRunner, unittest.TestCase):
         for path in (p for folder in ("rulehub", "hooks", "codex-profile", "tests") for p in (root/folder).glob("*.py")):
             for name, start, end in spans(".py", path.read_text()):
                 self.assertLessEqual(end-start+1, LIMIT, (path.name, name))
+
+class ChangeReviewTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.file = self.root / "orders.py"
+        self.git("init", "--quiet")
+        self.original = "def legacy():\n" + "".join(f"    work({i})\n" for i in range(65))
+        self.file.write_text(self.original + "\ndef ok():\n    return True\n")
+        self.git("add", "--", self.file.name)
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "fixture")
+
+    def git(self, *args):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        subprocess.run(["git", "-C", str(self.root), *args], env=env, check=True, capture_output=True)
+
+    def test_only_changed_methods_are_gated_including_deletions(self):
+        self.file.write_text(self.file.read_text().replace("return True", "return False"))
+        self.assertEqual(run("quality", str(self.file))[0], 1)
+        self.assertEqual(run("quality", "--changed", str(self.file))[0], 0)
+        self.file.write_text(self.file.read_text().replace("    work(4)\n", ""))
+        self.git("add", self.file.name)
+        self.assertEqual(run("quality", "--changed", str(self.file))[0], 1)
+
+    def test_untracked_and_non_repository_are_not_silently_skipped(self):
+        fresh = self.root / "a [copy].py"
+        fresh.write_text(self.original)
+        self.assertEqual(run("quality", "--changed", str(fresh))[0], 1)
+        with TemporaryDirectory() as other:
+            path = Path(other) / "example.py"
+            path.write_text(self.original)
+            self.assertEqual(run("quality", "--changed", str(path))[0], 2)
+
+    def test_reuse_and_thin_chain_advice_does_not_block(self):
+        self.file.write_text("def _one(x):\n    return _two(x)\n\ndef _two(x):\n    return process(x)\n")
+        code, out, _ = run("quality", str(self.file))
+        self.assertEqual(code, 0)
+        self.assertIn("转发", out)
+        body = "\n    data = parse(x)\n    validate(data)\n    return save(data)\n"
+        self.file.write_text("def save_one(x):" + body)
+        second = self.root / "payments.py"
+        second.write_text("def save_two(x):" + body)
+        code, out, _ = run("quality", str(self.file), str(second))
+        self.assertEqual(code, 0)
+        self.assertIn("相同实现", out)
+        self.assertNotIn("validate(data)", out)
+        second.write_text("def save_two(x):" + body.replace("save(data)", "display(data)"))
+        self.assertNotIn("相同实现", run("quality", str(self.file), str(second))[1])
+
+    def test_java_private_chain_and_record_constructor(self):
+        path = self.root / "Order.java"
+        path.write_text("record Order(int id) {\n    public Order {\n"+"        work();\n"*59+"    }\n}\n")
+        self.assertEqual(run("quality", str(path))[0], 1)
+        path.write_text("class Order {\n    private int a(int x) { return b(x); }\n"
+                        "    private int b(int x) { return c(x); }\n}\n")
+        self.assertIn("转发", run("quality", str(path))[1])
+        path.write_text(path.read_text().replace("return b(x)", "return b(x + 1)"))
+        self.assertNotIn("转发", run("quality", str(path))[1])
+
+    def test_framework_decorators_and_public_api_are_not_private_delegates(self):
+        self.file.write_text("def forward(x):\n    return _inner(x)\n\n"
+                             "def _inner(x):\n    return process(x)\n\n"
+                             "@transaction\ndef _tx(x):\n    return _inner(x)\n")
+        self.assertNotIn("转发", run("quality", str(self.file))[1])

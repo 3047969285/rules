@@ -10,6 +10,10 @@ PREFIX = "rs-"
 BANNER = "<!-- rulehub:generated 请改规则源 勿手改 -->"
 BEGIN, END = "<!-- rulehub:begin -->", "<!-- rulehub:end -->"
 MANIFEST = ".rulehub-manifest.json"
+BLOCK_KEY = "AGENTS.md#rulehub"
+BLOCK = BEGIN + "\n{}\n" + END
+OWNED = re.compile(r"rules/rs-[a-z0-9-]+\.mdc?|skills/rs-[a-z0-9-]+/SKILL\.md|"
+                   r"agents/rule-reviewer\.(?:md|toml)|rulehub/user-rules-paste\.txt")
 AGENTS_LIMIT = 32768
 SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 LEGACY_MARK = "自动生成自"
@@ -141,10 +145,21 @@ def legacy_owned(root):
             if not name.startswith(PREFIX):
                 continue
             rel = f"{sub}/{name}" if os.path.isfile(os.path.join(base, name)) else f"{sub}/{name}/SKILL.md"
-            head = (read(os.path.join(root, rel)) or "")[:800]
+            if not OWNED.fullmatch(rel):
+                continue
+            head = (files.read(files.child(root, rel)) or b"")[:800].decode("utf-8", "ignore")
             if LEGACY_MARK in head or "rulehub:generated" in head:
                 found.add(rel)
     return found
+
+
+def manifest_items(raw):
+    records = json.loads(raw) if raw is not None else {}
+    if not isinstance(records, dict) or not all(
+            (key == BLOCK_KEY or OWNED.fullmatch(key)) and isinstance(digest, str)
+            and re.fullmatch("[0-9a-f]{64}", digest) for key, digest in records.items()):
+        raise GuardError("受管清单格式或路径异常，已保留现场")
+    return records
 
 
 def prepare(root, rendered, force=False, block=None):
@@ -156,10 +171,8 @@ def prepare(root, rendered, force=False, block=None):
         raise GuardError("生成物结构校验失败\n  " + "\n  ".join(problems))
     mpath = files.child(root, MANIFEST)
     before = {mpath: files.read(mpath)}
-    old = json.loads(before[mpath] or b"{}")
-    if not isinstance(old, dict) or not all(isinstance(k, str) and isinstance(v, str) and
-            re.fullmatch("[0-9a-f]{64}", v) for k, v in old.items()):
-        raise GuardError("受管清单格式异常，已保留现场")
+    old = manifest_items(before[mpath])
+    previous_block = old.pop(BLOCK_KEY, None)
     if old and len(rendered) < len(old) * 0.5 and not force:
         raise GuardError(f"生成文件数 {len(rendered)} 不到上次 {len(old)} 的一半 疑似规则源异常 加 --force 才继续")
     report = {"written": [], "removed": [], "unchanged": 0, "agents": False}
@@ -175,7 +188,8 @@ def prepare(root, rendered, force=False, block=None):
             if rel in old:
                 if hashlib.sha256(raw).hexdigest() != old[rel] and not force:
                     raise GuardError(f"{rel} 已手动修改，先合并到规则源")
-            elif not (new is None and LEGACY_MARK.encode() in raw[:800]):
+            elif not (new is None and re.fullmatch(
+                    r"---\ndescription: [^\n]+\n---\n<!-- 自动生成自 [^\n]+ -->\s*", raw.decode())):
                 raise GuardError(f"{rel} 无已核验的历史记录，保留原文件")
         updates[path] = new
         report["removed" if new is None else "written"].append(rel)
@@ -183,9 +197,11 @@ def prepare(root, rendered, force=False, block=None):
         path = files.child(root, "AGENTS.md")
         before[path] = files.read(path)
         current = (before[path] or b"").decode()
-        updates[path] = agents_text(current, block, force).encode()
+        updates[path] = agents_text(current, block, force, previous_block).encode()
         report["agents"] = updates[path] != before[path]
     units = {rel: sha(c) for rel, c in rendered.items()}
+    if block:
+        units[BLOCK_KEY] = sha(BLOCK.format(block))
     updates[mpath] = (json.dumps(units, ensure_ascii=False, indent=1) + "\n").encode()
     return report, before, updates
 
@@ -207,25 +223,43 @@ def apply(root, files, dry=False, force=False):
     return publish(prepare(root, files, force), dry)
 
 
-def drift(root, files):
-    """只比对 不写 返回问题列表"""
+def drift(root, rendered):
+    """同时检查派生内容和清单，防止遗漏已删除的分册。"""
     out = []
-    for rel, content in files.items():
-        cur = read(os.path.join(root, rel))
-        if cur is None:
-            out.append(f"{rel}: 缺失")
-        elif cur != content:
-            out.append(f"{rel}: 与规则源不一致")
+    try:
+        raw = files.read(files.child(root, MANIFEST))
+        records = manifest_items(raw)
+        if raw is None:
+            out.append("缺失受管清单，请核对后同步")
+        records.pop(BLOCK_KEY, None)
+        for rel in sorted((records.keys() | legacy_owned(root)) - rendered.keys()):
+            out.append(f"{rel}: 过期或未登记的生成物")
+        for rel, content in rendered.items():
+            cur = files.read(files.child(root, rel))
+            if cur is None:
+                out.append(f"{rel}: 缺失")
+            elif cur != content.encode():
+                out.append(f"{rel}: 与规则源不一致")
+            elif raw is not None and records.get(rel) != sha(content):
+                out.append(f"{rel}: 受管清单与实际文件不一致")
+    except (GuardError, files.Conflict, ValueError, OSError) as error:
+        out.append(f"无法核对目标文件或受管清单 {error}")
     return out
 
 
-def agents_text(cur, block, force=False):
+def agents_text(cur, block, force=False, previous=None):
     path = "AGENTS.md"
     if cur.count(BEGIN) != cur.count(END) or cur.count(BEGIN) > 1 or (BEGIN in cur and cur.index(BEGIN) >= cur.index(END)):
         raise GuardError(f"{path} 的 rulehub 区块标记不成对或重复")
-    new_block = f"{BEGIN}\n{block}\n{END}"
+    new_block = BLOCK.format(block)
+    if BEGIN in block or END in block:
+        raise GuardError("规则正文不能嵌入入口边界标记")
     if BEGIN in cur:
-        new = re.sub(re.escape(BEGIN) + ".*?" + re.escape(END), lambda m: new_block, cur, flags=re.S)
+        left, right = cur.index(BEGIN), cur.index(END) + len(END)
+        actual = cur[left:right]
+        if actual != new_block and sha(actual) != previous and not force:
+            raise GuardError("AGENTS.md 受管区已手改或缺少历史摘要，保留原文，请先合并")
+        new = cur[:left] + new_block + cur[right:]
     else:
         new = (cur.rstrip("\n") + "\n\n" if cur.strip() else "") + new_block + "\n"
     size = len(new.encode("utf-8"))
@@ -235,6 +269,15 @@ def agents_text(cur, block, force=False):
 
 
 def agents_drift(path, block):
-    cur = read(path) or ""
-    expected = f"{BEGIN}\n{block}\n{END}"
-    return [] if cur.count(BEGIN) == cur.count(END) == 1 and expected in cur else [f"{path}: 受管区块缺失或与规则源不一致"]
+    root = os.path.dirname(path)
+    expected = BLOCK.format(block)
+    try:
+        cur = files.read(files.child(root, "AGENTS.md")) or b""
+        records = manifest_items(files.read(files.child(root, MANIFEST)))
+        if cur.count(BEGIN.encode()) != 1 or cur.count(END.encode()) != 1 or expected.encode() not in cur:
+            return ["AGENTS.md 受管区块缺失或与规则源不一致"]
+        if records.get(BLOCK_KEY) != sha(expected):
+            return ["AGENTS.md 受管区摘要缺失或过期，请核对后同步"]
+        return []
+    except (GuardError, files.Conflict, ValueError, OSError) as error:
+        return [f"无法核对入口 {error}"]
