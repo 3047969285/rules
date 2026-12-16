@@ -7,6 +7,7 @@ from dataclasses import dataclass
 FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.S)
 GLOB_SPLIT = re.compile(r",(?![^{]*\})")
 BRACE = re.compile(r"\{([^}]*)\}")
+ALWAYS_BUDGET = 10240
 
 
 @dataclass
@@ -134,11 +135,27 @@ def dangling_refs(rules):
     return out
 
 
+def always_bytes(rules):
+    return sum(len(r.body.encode("utf-8")) for r in rules if r.always)
+
+
 def duplicate_lines(rules, min_len=24):
+    """按完整条款查重。列表序号不参与比较，保留正文里的数字和否定词。"""
     seen = {}
     for r in rules:
-        for line in {l.strip().lstrip("-*0123456789. ").strip() for l in r.body.split("\n")}:
-            if len(line) >= min_len and not line.startswith(("#", "|", "`", "[")):
+        fence, found = "", set()
+        for raw in r.body.splitlines():
+            line = raw.strip()
+            if fence:
+                if line.startswith(fence) and not line.strip(fence[0]):
+                    fence = ""
+                continue
+            if start := re.match(r"`{3,}|~{3,}", line):
+                fence = start[0]
+                continue
+            line = re.sub(r"^(?:[-+*]|\d+[.)])\s+", "", line)
+            if len(line) >= min_len and line not in found and not line.startswith(("#", "|", "`", "[")):
+                found.add(line)
                 seen.setdefault(line, []).append(r.id)
     return {l: ids for l, ids in seen.items() if len(ids) > 1}
 

@@ -1,4 +1,5 @@
 """把普通文档导入为规则源 .mdc"""
+from dataclasses import dataclass
 import hashlib
 import json
 import tempfile
@@ -6,7 +7,7 @@ from pathlib import Path
 import os
 import re
 
-from .model import GLOB_SPLIT, load_rules, normalize, parse
+from .model import ALWAYS_BUDGET, GLOB_SPLIT, always_bytes, load_rules, normalize, parse
 from .targets import one_line
 from . import files, history, model, targets, export, enforcers
 
@@ -16,6 +17,35 @@ ID_OK = re.compile(r"^[A-Za-z0-9][\w.-]*$")
 
 class ImportFailed(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class RuleDraft:
+    path: str
+    rid: str = None
+    kind: str = None
+    globs: str = None
+    description: str = None
+    when: str = None
+    manual: str = None
+
+
+@dataclass(frozen=True)
+class ImportPlan:
+    src: str
+    dest: Path
+    original: dict
+    changes: dict
+    summary: str
+
+    def apply(self, home):
+        if home and any(k.endswith(".mdc") for k in self.original):
+            history.snapshot(self.src, home, expected=self.original)
+        if history.collect(self.src) != self.original:
+            raise ImportFailed("预检期间规则源已改变，请重试")
+        before = {files.child(self.src, k): self.original.get(k) for k in self.changes}
+        after = {files.child(self.src, k): v for k, v in self.changes.items()}
+        files.commit(before, after)
 
 
 def make_id(name, text):
@@ -31,42 +61,43 @@ def first_title(body):
     return ""
 
 
-def prepare_rule(path, kind, globs, rid, description, when, strict):
+def prepare_rule(draft, strict):
     """将文档转为单一、可渲染的规则定义。"""
-    name = os.path.basename(path)
+    name = os.path.basename(draft.path)
     if not (name.endswith(SUFFIXES) or name == ".cursorrules"):
         raise ImportFailed("只支持 .md .mdc .txt .markdown 和 .cursorrules 二进制文档请先转成文本")
-    with open(path, encoding="utf-8") as f:
+    with open(draft.path, encoding="utf-8") as f:
         meta, body = parse(f.read())
     meta = meta or {}
     body = normalize(body).strip("\n") + "\n"
-    rid = rid or make_id(name, body)
+    rid = draft.rid or make_id(name, body)
     if not body.strip():
         raise ImportFailed("规则正文不能为空，已有文件保持不变")
     if strict and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,60}", rid):
         raise ImportFailed("分册标识应使用小写字母、数字和短横线，最多 61 个字符")
     if not ID_OK.fullmatch(rid):
         raise ImportFailed(f"id {rid!r} 不合法 只能用字母数字和 - _ .")
-    globs = globs if globs is not None else meta.get("globs", "")
-    kind = kind or ("always" if meta.get("alwaysApply") == "true" else "scoped" if globs else "ondemand")
-    if strict and not (when or meta.get("when", "")).strip():
+    globs = draft.globs if draft.globs is not None else meta.get("globs", "")
+    kind = draft.kind or ("always" if meta.get("alwaysApply") == "true" else "scoped" if globs else "ondemand")
+    when = draft.when if draft.when is not None else meta.get("when", "")
+    if strict and not when.strip():
         raise ImportFailed("请用 --when 给出规则的触发条件")
     if "\n" in globs or "\r" in globs or (strict and globs and kind != "scoped"):
         raise ImportFailed("文件匹配范围只适用于 scoped，必须为单行")
     if kind == "scoped" and not [g for g in GLOB_SPLIT.split(globs) if g.strip()]:
         raise ImportFailed("scoped 必须用 --globs 指定适用文件")
-    desc = one_line(description or meta.get("description") or first_title(body) or rid, 200)
+    desc = one_line(draft.description or meta.get("description") or first_title(body) or rid, 200)
     front = [f"description: {desc}"]
     if kind == "scoped":
         front.append(f"globs: {globs}")
     front.append(f"alwaysApply: {'true' if kind == 'always' else 'false'}")
-    if when or meta.get("when"):
-        front.append(f"when: {one_line(when or meta['when'], 200)}")
+    if when:
+        front.append(f"when: {one_line(when, 200)}")
     text = "---\n" + "\n".join(front) + "\n---\n\n" + body
     return rid, kind, body, text
 
 
-def validate_candidate(candidate, rid, kind, rel):
+def validate_candidate(candidate, old, rid, kind, rel):
     # 在隔离副本验证分类、引用、技能名和渲染预算。真实目录只写最终差异。
     with tempfile.TemporaryDirectory() as folder:
         for key, value in candidate.items():
@@ -77,19 +108,40 @@ def validate_candidate(candidate, rid, kind, rel):
         problems = [m for level, file, m in issues if level == "error" or file == rel]
         if problems or not any(r.id == rid and r.kind == kind for r in rules):
             raise ImportFailed("规则预检失败 " + "、".join(problems))
-        from .cli import ALWAYS_BUDGET, always_bytes
-        if always_bytes(rules) > ALWAYS_BUDGET or len(targets.agents_block(rules).encode()) > targets.AGENTS_LIMIT:
-            raise ImportFailed("规则超过常驻或入口预算，请优先按需加载")
-        for render in (targets.render_claude, targets.render_codex, targets.render_cursor):
-            for key, value in render(rules).items():
-                if targets.validate(key, value):
-                    raise ImportFailed("无法生成有效的客户端文件 " + key)
+    return impact_summary(old, rules, rid, kind)
 
 
-def import_file(src, path, kind=None, globs=None, rid=None, description=None, when=None,
-                subdir="06-导入", force=False, *, preview=False, manual=None, strict=False, home=None):
-    """导入一个文档到规则源 返回目标路径"""
-    rid, kind, body, text = prepare_rule(path, kind, globs, rid, description, when, strict)
+def impact_summary(old, rules, rid, kind):
+    """比较两版规则的生成结果，不读取客户端私有内容。"""
+    previous = targets.agents_text("", targets.agents_block(old), force=True)
+    current = targets.agents_text("", targets.agents_block(rules))
+    before, after = len(previous.encode()), len(current.encode())
+    usage = (f"常驻正文 {always_bytes(old)} → {always_bytes(rules)} / {ALWAYS_BUDGET} 字节，"
+             f"Codex 受管区 {before} → {after} / {targets.AGENTS_LIMIT} 字节")
+    if always_bytes(rules) > ALWAYS_BUDGET:
+        raise ImportFailed("规则超过常驻或入口预算，请优先按需加载。" + usage)
+    counts = []
+    for name, render in (("Codex", targets.render_codex), ("Claude", targets.render_claude),
+                         ("Cursor 项目", targets.render_cursor), ("Cursor 粘贴稿", targets.render_paste)):
+        original, updated = render(old), render(rules)
+        for key, value in updated.items():
+            if targets.validate(key, value):
+                raise ImportFailed("无法生成有效的客户端文件 " + key)
+        count = sum(original.get(k) != updated.get(k) for k in original.keys() | updated.keys())
+        if name == "Codex" and previous != current:
+            count += 1
+        counts.append(f"{name} {count}")
+    lines = [f"{rid} ({kind})  {usage}", "预计生成文件变动数  " + "，".join(counts)]
+    overlaps = [ids for ids in model.duplicate_lines(rules).values() if rid in ids]
+    if overlaps:
+        others = sorted({name for ids in overlaps for name in ids if name != rid})
+        lines.append(f"复核重复条款 {len(overlaps)} 条，涉及 " + "、".join(others) + "。先核对适用范围。")
+    return "\n".join(lines)
+
+
+def plan_import(src, draft, subdir, *, strict, force):
+    """预检和应用共用同一份候选，未调用 apply 时不改动规则源。"""
+    rid, kind, body, text = prepare_rule(draft, strict)
     rel = str(Path(subdir)/(rid + ".mdc"))
     dest = files.child(src, rel)
     current = history.collect(src)
@@ -106,14 +158,15 @@ def import_file(src, path, kind=None, globs=None, rid=None, description=None, wh
             raise ImportFailed("相同正文已经存在，请合并到 " + rule.id)
     if strict and any(c in subdir for c in "\r\n"):
         raise ImportFailed("分类目录格式无效")
-    reason = one_line(manual or "按触发条件阅读分册并人工验收，未接入自动检查")
+    manual = draft.manual
+    reason = one_line(manual) if manual is not None else "按触发条件阅读分册并人工验收，未接入自动检查"
+    if not reason:
+        raise ImportFailed("验收依据不能为空")
     export.check_secrets({"rule": text, "manual": reason})
     changes = {rel: text.encode()}
     registry = enforcers.load(src)
     registry.setdefault(rid, {"manual": reason})
-    if manual is not None and not reason.strip():
-        raise ImportFailed("验收依据不能为空")
-    if manual:
+    if manual is not None:
         if not isinstance(registry[rid], dict):
             raise ImportFailed("执行方式格式无效")
         registry[rid]["manual"] = reason
@@ -127,16 +180,8 @@ def import_file(src, path, kind=None, globs=None, rid=None, description=None, wh
         data["alwaysApply"] = names
         data["extensions"] = sorted(set(data.get("extensions", [])) | {rid})
         changes[manifest] = encode(data)
-    validate_candidate({**current, **changes}, rid, kind, rel)
-    if not preview:
-        if home and old:
-            history.snapshot(src, home)
-        if history.collect(src) != current:
-            raise ImportFailed("预检期间源文件已改变，请重试")
-        after = {files.child(src, k): v for k, v in changes.items()}
-        before = {files.child(src, k): current.get(k) for k in changes}
-        files.commit(before, after)
-    return str(dest)
+    summary = validate_candidate({**current, **changes}, old, rid, kind, rel)
+    return ImportPlan(src, dest, current, changes, summary)
 
 
 def encode(value):

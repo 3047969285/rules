@@ -103,8 +103,10 @@ def prune(home, src, keep, protect=()):
             continue  # 保留无法核实归属或内容的目录
 
 
-def snapshot(src, home, keep=30):
+def snapshot(src, home, keep=30, *, expected=None):
     data = collect(src)
+    if expected is not None and data != expected:
+        raise files.Conflict("预检期间规则源已改变，请重新核对后再试")
     if not any(k.endswith(".mdc") for k in data):
         raise files.Conflict("规则源为空，未创建快照")
     d = checksum(data)

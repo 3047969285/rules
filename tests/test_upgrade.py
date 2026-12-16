@@ -33,6 +33,82 @@ class RuleMaintenanceTests(Base):
         self.assertEqual(run(*self.args, 'check')[0], 0)
         self.assertNotEqual(run(*cmd, '--apply')[0], 0)
 
+    def test_preview_reports_budget_targets_and_intersections_without_body(self):
+        line = ALWAYS.splitlines()[-1].lstrip("- ")
+        self.doc.write_text("# 补充说明\n\n1. " + line + "\n- 只用于导出\n")
+        before = history.collect(self.src)
+        for kind in ("always", "ondemand", "scoped"):
+            args = ("--globs", "*.sql") if kind == "scoped" else ()
+            rc, out, err = run(*self.args, "add", str(self.doc), "--kind", kind, "--when", "导出", *args)
+            self.assertEqual(rc, 0, err)
+            self.assertIn("guide (" + kind + ")", out)
+            self.assertRegex(out, r"常驻正文 \d+ → \d+ / 10240")
+            self.assertRegex(out, r"Codex 受管区 \d+ → \d+ / 32768")
+            self.assertIn("Codex 1" if kind == "always" else "Codex 2", out)
+            self.assertIn("Claude 1", out)
+            self.assertIn("Cursor 项目 1", out)
+            self.assertIn("复核重复条款", out)
+            self.assertIn("core-always", out)
+            self.assertIn("java-scoped", out)
+            self.assertNotIn(line, out)
+        self.assertEqual(history.collect(self.src), before)
+        self.assertEqual(history.list_snapshots(self.home), [])
+
+    def test_preview_skips_preexisting_duplicates_and_fenced_examples(self):
+        line = ALWAYS.splitlines()[-1]
+        for fence in ("```", "~~~"):
+            self.doc.write_text("# 示例\n" + fence + "text\n" + line + "\n" + fence + "\n")
+            rc, out, err = run(*self.args, "add", str(self.doc), "--when", "演示")
+            self.assertEqual(rc, 0, err)
+            self.assertNotIn("复核重复条款", out)
+
+    def test_explicit_empty_manual_is_not_defaulted(self):
+        before = history.collect(self.src)
+        rc, _, err = run(*self.args, "add", str(self.doc), "--when", "演示", "--manual", "", "--apply")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("验收依据", err)
+        self.assertEqual(before, history.collect(self.src))
+
+    def test_preview_budget_matches_managed_file_and_refuses_nested_markers(self):
+        args = (*self.args, "add", str(self.doc), "--kind", "always", "--when", "启动进程")
+        rc, out, err = run(*args)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(run(*args, "--apply")[0], 0)
+        self.assertEqual(self.sync()[0], 0)
+        size = (Path(self.home)/".codex/AGENTS.md").stat().st_size
+        self.assertIn(f"→ {size} / {targets.AGENTS_LIMIT}", out)
+        self.doc.write_text("不应嵌入边界\n" + targets.BEGIN + "\n")
+        original = history.collect(self.src)
+        self.assertNotEqual(run(*args, "--id", "conflict", "--apply")[0], 0)
+        self.assertEqual(history.collect(self.src), original)
+
+    def test_preview_preserves_different_numeric_requirements_and_only_hints_on_partial_overlap(self):
+        text = "用户触发文件导出任务时必须先核实输入的版本和文件归属。"
+        (self.srcdir/"c/on-demand.mdc").write_text(ONDEMAND + "60 " + text)
+        args = (*self.args, "add", str(self.doc), "--when", "导出")
+        self.doc.write_text("61 " + text)
+        self.assertNotIn("复核重复条款", run(*args)[1])
+        self.doc.write_text("# 新条件\n60 " + text)
+        rc, out, err = run(*args, "--apply")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("复核重复条款 1 条，涉及 on-demand", out)
+
+    def test_sync_rejects_edits_between_render_and_snapshot(self):
+        prepare = targets.prepare
+
+        def change_source(*args):
+            plan = prepare(*args)
+            self.manifest.write_text(self.manifest.read_text() + "\n")
+            return plan
+
+        with mock.patch.object(targets, "prepare", side_effect=change_source):
+            code, _, err = self.sync()
+        self.assertNotEqual(code, 0)
+        self.assertIn("规则源", err)
+        self.assertEqual(history.list_snapshots(self.home), [])
+        for name in (".claude", ".codex", ".cursor"):
+            self.assertFalse((Path(self.home)/name).exists())
+
     def test_duplicate_extension_and_malformed_registry_rejected(self):
         data = json.loads(self.manifest.read_text())
         data["extensions"] = ["on-demand", "on-demand"]
@@ -128,6 +204,100 @@ class RuleMaintenanceTests(Base):
 
 
 class PipelineSafetyTests(PipelineBase):
+    def test_evidence_change_during_save_rolls_back_report_and_verdict(self):
+        folder = Path(self.new("小"))
+        self.fill(folder, "小")
+        original = task.files.replace
+        doc = folder/"prd.md"
+        updated = doc.read_text() + "\n补充边界"
+
+        def change_during_save(path, data):
+            original(path, data)
+            if path.parent.name == "reviews" and data is not None:
+                doc.write_text(updated)
+
+        with mock.patch.object(task.files, "replace", side_effect=change_during_save):
+            self.assertNotEqual(self.t("review", "prd")[0], 0)
+        self.assertFalse((folder/"reviews/prd.md").exists())
+        self.assertEqual(task.load_state(folder)["reviews"], {})
+        self.assertEqual(doc.read_text(), updated)
+
+    def test_review_report_removed_or_changed_before_advance(self):
+        folder = Path(self.new("小"))
+        self.fill(folder, "小")
+        report = folder/"reviews/prd.md"
+        self.assertEqual(self.t("review", "prd")[0], 0)
+        report.write_text("人工修改")
+        self.assertNotEqual(self.t("advance", "prd")[0], 0)
+        self.assertEqual(report.read_text(), "人工修改")
+        report.unlink()
+        self.assertNotEqual(self.t("advance", "prd")[0], 0)
+        self.advance_ok(folder, "prd")
+
+    def test_source_changed_while_reviewing_green(self):
+        folder = self.new("小")
+        self.to_stage(folder, "小", "tests")
+        self.assertEqual(self.t("green", "--cmd", "./mvnw test")[0], 0)
+
+        def edit(*args, **kwargs):
+            write(self.src(), "class OrderController {}")
+            return '{"verdict":"pass","findings":[]}'
+
+        with mock.patch.object(task, "ask_reviewer", side_effect=edit):
+            self.assertNotEqual(self.t("review", "impl")[0], 0)
+        self.assertNotIn("impl", task.load_state(folder)["reviews"])
+
+    def test_review_rejects_a_changed_document_or_task_without_overwriting_it(self):
+        folder = Path(self.new("小"))
+        self.fill(folder, "小")
+        for rel in ("prd.md", "state.json", "reviews/prd.md"):
+            path = folder/rel
+            path.parent.mkdir(exist_ok=True)
+            changed = (path.read_text() if path.exists() else "") + "\n "
+
+            def edit(*args, **kwargs):
+                path.write_text(changed)
+                return '{"verdict":"pass","findings":[]}'
+
+            with mock.patch.object(task, "ask_reviewer", side_effect=edit):
+                rc, _, _ = self.t("review", "prd")
+            self.assertNotEqual(rc, 0, rel)
+            self.assertEqual(path.read_text(), changed)
+            self.assertEqual(task.load_state(folder)["reviews"], {})
+            if rel != "reviews/prd.md":
+                self.assertFalse((folder/"reviews/prd.md").exists())
+
+    def test_changed_red_record_needs_fresh_review_and_test_edit_needs_rerun(self):
+        folder = self.new("小")
+        self.to_stage(folder, "小", "prd")
+        red = ("red", "--cmd", "./mvnw test -Dfixture=fail")
+        self.assertEqual(self.t(*red)[0], 0)
+        self.assertEqual(self.t("review", "tests")[0], 0)
+        self.assertEqual(self.t(*red)[0], 0)
+        self.assertNotEqual(self.t("advance", "tests")[0], 0)
+        write(self.src(test=True), "class OrderTest {}")
+        self.assertNotEqual(self.t("review", "tests")[0], 0)
+        self.assertEqual(self.t(*red)[0], 0)
+        self.advance_ok(folder, "tests")
+        write(self.src(), "class OrderController {}")
+        self.assertEqual(self.t("green", "--cmd", "./mvnw test")[0], 0)
+        self.advance_ok(folder, "impl")
+
+    def test_failed_review_file_write_does_not_mark_stage_passed(self):
+        folder = Path(self.new("小"))
+        self.fill(folder, "小")
+        original = task.files.replace
+
+        def fail_report(path, data):
+            if path.name == "prd.md":
+                raise OSError("write failed")
+            original(path, data)
+
+        with mock.patch.object(task.files, "replace", side_effect=fail_report):
+            self.assertNotEqual(self.t("review", "prd")[0], 0)
+        self.assertFalse((folder/"reviews/prd.md").exists())
+        self.assertEqual(task.load_state(folder)["reviews"], {})
+
     def test_small_task_escalates_and_can_restart(self):
         p=self.new('小')
         self.to_stage(p,'小','tests')

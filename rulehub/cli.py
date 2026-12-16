@@ -7,8 +7,8 @@ import sys
 from . import targets as T, preflight, privacy, quality, release, __version__
 from . import audit, files as managed, enforcers, experiment, export, history, launchd, package, status, task
 from .config import config, read_violations, reviewers, trial_rules
-from .importer import ImportFailed, import_file
-from .model import duplicate_lines, fix_source, load_rules
+from .importer import ImportFailed, RuleDraft, plan_import
+from .model import ALWAYS_BUDGET, always_bytes, duplicate_lines, fix_source, load_rules
 from .reviewer import render_agents
 
 CANDIDATES = [
@@ -16,7 +16,6 @@ CANDIDATES = [
     "~/Documents/规则体系",
     "~/Desktop/规则体系",
 ]
-ALWAYS_BUDGET = 10240
 
 
 class Fatal(Exception):
@@ -49,9 +48,9 @@ def upstream_warning(args):
     return "上游规则有变化或无法读取，请与本机规则源核对后再更新基线。"
 
 
-def load(args):
+def load(args, src=None):
     try:
-        rules, issues = load_rules(resolve_source(args.source))
+        rules, issues = load_rules(src or resolve_source(args.source))
     except OSError as e:
         raise Fatal(f"读取规则源失败(无权限或 iCloud 文件未下载; 后台任务读 iCloud 需要完全磁盘访问权限): {e}")
     errors = [i for i in issues if i[0] == "error"]
@@ -79,14 +78,12 @@ def plan(args, rules):
     return out, block
 
 
-def always_bytes(rules):
-    return sum(len(r.body.encode("utf-8")) for r in rules if r.kind == "always")
-
-
 def cmd_sync(args):
     if args.hook and args.force:
         raise Fatal("自动同步不能强制覆盖手动修改")
-    rules, _ = load(args)
+    src = resolve_source(args.source)
+    original = None if args.dry_run else history.collect(src)
+    rules, _ = load(args, src)
     warning = upstream_warning(args)
     if warning:
         if args.hook:
@@ -103,7 +100,7 @@ def cmd_sync(args):
         except errors as exc:
             failed.append(f"{os.path.basename(root)}: {exc}")
     if not args.dry_run and prepared:
-        history.snapshot(resolve_source(args.source), args.home)
+        history.snapshot(src, args.home, expected=original)
     for root, changes in prepared:
         try:
             rep = T.publish(changes, args.dry_run)
@@ -183,10 +180,14 @@ def cmd_list(args):
 def cmd_import(args):
     add = args.cmd == "add"
     preview = not args.apply if add else args.dry_run
-    dest = import_file(resolve_source(args.source), args.file, args.kind, args.globs, args.id,
-                       args.description, args.when, args.dir, args.force, preview=preview,
-                       manual=args.manual, strict=add, home=args.home)
-    print(("预检通过，未写入 " if preview else "已导入 ") + dest)
+    draft = RuleDraft(args.file, rid=args.id, kind=args.kind, globs=args.globs,
+                      description=args.description, when=args.when, manual=args.manual)
+    plan = plan_import(resolve_source(args.source), draft, args.dir, strict=add, force=args.force)
+    if not preview:
+        plan.apply(args.home)
+    print(("预检通过，未写入 " if preview else "已导入 ") + str(plan.dest))
+    if add or preview:
+        print(plan.summary)
     if preview and add:
         print("已校验正文、清单、名称、预算和各端格式。确认后加 --apply 写入规则和登记项。")
     elif not preview:

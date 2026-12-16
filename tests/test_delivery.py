@@ -94,6 +94,42 @@ class CodeRules(unittest.TestCase):
         self.assertIn("零碎", self.report(py, ".py"))
         self.assertNotIn("零碎", self.report(py.replace("def _", "@boundary\ndef _"), ".py"))
 
+    def test_python_only_counts_calls_owned_by_the_current_scope(self):
+        helpers = "".join(f"    def _step{i}(self): return {i}\n" for i in range(3))
+        template = "class A:\n" + helpers + "    def run(self):\n        %s\n"
+        calls = "self._step0(), self._step1(), self._step2()"
+        for body in (repr(calls), "pass  # " + calls, calls.replace("self.", "other."),
+                     calls.replace("self.", ""), "def nested(): return " + calls):
+            with self.subTest(body=body):
+                self.assertNotIn("零碎", self.report(template % body, ".py"))
+        self.assertIn("零碎", self.report(template % (calls + "  # " + calls), ".py"))
+        self.assertIn("零碎", self.report(template % calls + "class B:\n" + helpers, ".py"))
+        shared = "    def again(self): return self._step0()\n"
+        self.assertNotIn("零碎", self.report(template % calls + shared, ".py"))
+
+    def test_java_ignores_examples_and_other_receivers(self):
+        helpers = "".join(f"private int step{i}() {{ return {i}; }}\n" for i in range(3))
+        template = "class A {\n" + helpers + "void run() {\n%s\n}\n}\n"
+        calls = "step0(); step1(); step2();"
+        for body in ("/* " + calls + " */", 'String s = "' + calls + '";', calls.replace("step", "other . step")):
+            with self.subTest(body=body):
+                self.assertNotIn("零碎", self.report(template % body))
+        self.assertIn("零碎", self.report(template % (calls.replace("step", "this.step") + " // " + calls)))
+        self.assertIn("零碎", self.report(template % calls + "class B {\n" + helpers + "}"))
+        overloaded = template.replace("void run", "private int step0(int n) { return n; }\nvoid run")
+        self.assertNotIn("零碎", self.report(overloaded % calls))
+
+    def test_diagnostic_distinguishes_same_file_names_without_absolute_paths(self):
+        paths = [self.root / name / "maths.py" for name in ("orders", "reports")]
+        for path in paths:
+            path.parent.mkdir()
+            path.write_text("def total(x):\n    y = x + 1\n    z = y * y\n    return z\n")
+        status, out, _ = run("quality", *map(str, paths))
+        self.assertEqual(status, 0)
+        self.assertNotIn(str(self.root), out)
+        for folder in ("orders", "reports"):
+            self.assertIn(folder + "/maths.py:1", out)
+
 
 class VersionTests(unittest.TestCase):
     def setUp(self):

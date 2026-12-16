@@ -384,9 +384,10 @@ def stage_prompt(tpath, state, stage):
                 raise TaskError("评审材料不能使用链接")
             body = review_run.redact(read(path))
             parts.append(f"=== {ARTIFACT[s]} ===\n{body[:6000]}" + ("（已截断）" if len(body) > 6000 else ""))
-    for kind in ("red", "green"):
+    records = ("red", "green") if stage in ("tests", "impl", "final") else ()
+    for kind in records:
         rec = run_record(tpath, kind)
-        if rec and stage in ("tests", "impl", "final"):
+        if rec:
             parts.append(f"=== {kind} 记录 ===\n退出码 {rec['exit']}")
     if stage == "final":
         done = [f"{s}: {state['reviews'][s]['verdict']}（{state['reviews'][s]['model']}）" for s in STAGES[state["level"]] if s in state["reviews"] and s != stage]
@@ -403,20 +404,63 @@ def stage_prompt(tpath, state, stage):
             "有任何具体问题 verdict 必须是 fail，没有明确问题才是 pass。\n\n" + "\n\n".join(parts))
 
 
-def review(tpath, stage, *, allow_external=False, local=None, note=""):
-    state = load_state(tpath)
-    check_previous(tpath, state)
+def stage_inputs(tpath, stage, *, advancing=False):
+    """评审与推进使用同一组依据。记录原始内容供写入前后比对。"""
+    path = files.child(tpath, "state.json")
+    original = {path: files.read(path)}
+    state = json.loads(original[path] or b"{}")
+    if state.get("level") not in STAGES:
+        raise TaskError("任务没有可推进的阶段")
     if stage != next_stage(state):
+        if advancing:
+            raise TaskError(f"下一阶段是 {next_stage(state)}，不能直接到 {stage}")
         raise TaskError(f"现在该评审的阶段是 {next_stage(state)}，不是 {stage}")
+    inputs = [ARTIFACT[s] for s in [*state["stages"], stage] if s in ARTIFACT]
+    if stage in ("tests", "impl", "final"):
+        inputs.extend(("red.json", "green.json"))
+    inputs.append(f"reviews/{stage}.md")
+    for name in inputs:
+        path = files.child(tpath, name)
+        original[path] = files.read(path)
+    check_previous(tpath, state)
     problems = validate(state["level"], stage, tpath)
     if problems:
         raise TaskError("产物还不完整，先补全再评审:\n- " + "\n- ".join(problems))
-    if stage == "tests" and not (run_record(tpath, "red") or {}).get("exit"):
-        raise TaskError("测试阶段需要先有红的记录：rulehub task red --cmd \"<测试命令>\"")
-    if stage in ("impl", "final"):
+    digest = None
+    if stage == "tests":
+        red = run_record(tpath, "red") or {}
+        project = os.path.realpath(state["project"])
+        if not original[Path(tpath)/"red.json"] or not red.get("exit") or red.get("project") != sha(project):
+            raise TaskError("测试阶段需要当前工程的红的记录，请重新执行 rulehub task red")
+        if red.get("digest") != source_digest(project):
+            raise TaskError("测试阶段需要当前工程和版本的红的记录，请重新执行 rulehub task red")
+        digest = red["digest"]
+    elif stage in ("impl", "final"):
         green = run_record(tpath, "green")
         if not green or green["exit"] != 0 or green["time"] < state["last_source_write"]:
             raise TaskError("需要在最后一次修改源码之后有一次绿的全套测试记录：rulehub task green --cmd \"<测试命令>\"")
+        digest = green["digest"]
+    return state, original, digest
+
+
+def external_verdict(prompt, authorized):
+    """只采纳格式完整的外部结论，限制记录长度并脱敏。"""
+    model = reviewers()["claude"]
+    data = extract_json(ask_reviewer(prompt, model, 120, authorized=authorized)) or {}
+    if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
+        data = {}
+    findings = [{"rule": review_run.redact(str(f.get("rule", "")))[:80],
+                 "evidence": review_run.redact(str(f["evidence"]))[:500]}
+                for f in data.get("findings", []) if isinstance(f, dict) and str(f.get("evidence", "")).strip()]
+    passed = data.get("verdict") == "pass" and not data["findings"]
+    verdict = "pass" if passed else "fail" if data else "unavailable"
+    return {"verdict": verdict, "findings": findings[:8], "model": model,
+            "error": review_run.last_error if verdict == "unavailable" else ""}
+
+
+def review(tpath, stage, *, allow_external=False, local=None, note=""):
+    state, original, digest = stage_inputs(tpath, stage)
+    reviewed = stamp(tpath, state, stage)
     if local is not None:
         if local not in ("pass", "fail") or not note.strip() or allow_external:
             raise TaskError("本地独立复核需要 pass 或 fail 及 --note 脱敏依据，不能同时请求外部复核")
@@ -429,52 +473,43 @@ def review(tpath, stage, *, allow_external=False, local=None, note=""):
         raise TaskError("未调用外部服务。请先独立复核，随后用 --local-verdict pass|fail --note <脱敏依据> 记录结论。"
                         "仅在用户明确同意本阶段材料外发时才可用 --allow-external。")
     else:
-        model = reviewers()["claude"]
-        data = extract_json(ask_reviewer(stage_prompt(tpath, state, stage), model, 120, authorized=allow_external)) or {}
-        if not isinstance(data.get("findings"), list):
-            data = {}
-        findings = [{"rule": review_run.redact(str(f.get("rule", "")))[:80],
-                     "evidence": review_run.redact(str(f["evidence"]))[:500]}
-                    for f in data.get("findings", []) if isinstance(f, dict) and str(f.get("evidence", "")).strip()]
-        verdict = "pass" if data.get("verdict") == "pass" and not data["findings"] else "fail" if data else "unavailable"
-        rec = {"verdict": verdict, "findings": findings[:8], "model": model, "error": review_run.last_error if verdict == "unavailable" else ""}
-    rec.update(time=time.time(), stamp=stamp(tpath, state, stage))
+        rec = external_verdict(stage_prompt(tpath, state, stage), allow_external)
+    if digest and digest != source_digest(state["project"]):
+        raise TaskError("评审期间源码或测试已改变，请重新测试和评审")
+    rec.update(time=time.time(), stamp=reviewed)
+    if stage == "tests":
+        rec["red_stamp"] = hashlib.sha256(original[Path(tpath)/"red.json"]).hexdigest()
+    report = [f"# {stage} 评审：{rec['verdict']}（{rec['model']}）", ""]
+    report.extend(f"- [{x.get('rule', '')}] {x['evidence']}" for x in rec["findings"])
+    if rec.get("note") and not rec["findings"]:
+        report.append(rec["note"])
+    content = ("\n".join(report) + "\n").encode()
+    rec["report_digest"] = hashlib.sha256(content).hexdigest()
     state["reviews"][stage] = rec
-    save_state(tpath, state)
-    os.makedirs(os.path.join(tpath, "reviews"), exist_ok=True)
-    with open(os.path.join(tpath, "reviews", stage + ".md"), "w", encoding="utf-8") as f:
-        f.write(f"# {stage} 评审：{rec['verdict']}（{rec['model']}）\n\n" + "\n".join(f"- [{x.get('rule', '')}] {x['evidence']}" for x in rec["findings"]) + "\n")
-        if rec.get("note") and not rec["findings"]:
-            f.write(rec["note"] + "\n")
+    files.commit(original, {
+        Path(tpath)/"reviews"/(stage + ".md"): content,
+        Path(tpath)/"state.json": json.dumps(state, ensure_ascii=False, indent=1).encode(),
+    })
     if rec["findings"]:
         log_violation("stage_review", "java-12-pipeline", f"{stage} 评审未通过")
     return rec
 
 
 def advance(tpath, stage):
-    state = load_state(tpath)
-    if state["level"] == "跳过":
-        raise TaskError("这是跳过流水线的任务，没有阶段可推进")
-    check_previous(tpath, state)
-    if stage != next_stage(state):
-        raise TaskError(f"下一阶段是 {next_stage(state)}，不能直接到 {stage}")
-    problems = validate(state["level"], stage, tpath)
-    if stage == "tests" and not (run_record(tpath, "red") or {}).get("exit"):
-        problems.append("缺少红的记录")
-    if stage in ("impl", "final"):
-        green = run_record(tpath, "green")
-        if not green or green["exit"] != 0 or green["time"] < state["last_source_write"]:
-            problems.append("最后一次修改源码之后没有绿的全套测试记录")
+    state, original, _ = stage_inputs(tpath, stage, advancing=True)
     rev = state["reviews"].get(stage)
     if not rev or rev["verdict"] not in ("pass", "skipped"):
-        problems.append(f"评审没有通过（当前: {rev['verdict'] if rev else '未评审'}），先运行 rulehub task review {stage}")
-    elif rev["stamp"] != stamp(tpath, state, stage):
-        problems.append("评审之后产物或源码又改动过，需要重新评审")
-    if problems:
-        raise TaskError("不能推进:\n- " + "\n- ".join(problems))
+        raise TaskError(f"评审没有通过（当前: {rev['verdict'] if rev else '未评审'}），先运行 rulehub task review {stage}")
+    if rev["stamp"] != stamp(tpath, state, stage):
+        raise TaskError("评审之后产物或源码又改动过，需要重新评审")
+    report = original[Path(tpath)/"reviews"/(stage + ".md")]
+    if not report or rev.get("report_digest") != hashlib.sha256(report).hexdigest():
+        raise TaskError("评审文件缺失、已变更或旧记录无摘要，请重新评审当前阶段")
+    if stage == "tests" and rev.get("red_stamp") != hashlib.sha256(original[Path(tpath)/"red.json"]).hexdigest():
+        raise TaskError("测试失败记录已更新，请重新评审测试阶段")
     state["stages"].append(stage)
     state["done"] = stage == "final"
-    save_state(tpath, state)
+    files.commit(original, {Path(tpath)/"state.json": json.dumps(state, ensure_ascii=False, indent=1).encode()})
     return state
 
 

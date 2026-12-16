@@ -7,8 +7,8 @@ import time
 
 from . import enforcers, status, task
 from . import targets as T
-from .cli import ALWAYS_BUDGET, Fatal, always_bytes, plan, resolve_source, upstream_warning
-from .model import load_rules
+from .cli import Fatal, plan, resolve_source, upstream_warning
+from .model import ALWAYS_BUDGET, always_bytes, load_rules
 
 
 def check_source(args):

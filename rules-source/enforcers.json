@@ -146,7 +146,7 @@
   "java-12-pipeline": {
     "hooks": [
       "stage_gate 检查接口、事务、Mapper 变更与阶段，核对已审文档和工程相对路径",
-      "rulehub task 记录红绿结果、重开阶段、升级任务和按会话限时跳过"
+      "rulehub task 核对红绿结果、评审材料与报告版本，支持重开阶段、升级任务和按会话限时跳过"
     ],
     "manual": "难度判断是否合理靠评审员抽查"
   },
@@ -157,7 +157,10 @@
     "manual": "提出假设、记录裁决、决定转正靠自觉"
   },
   "rule-maintenance": {
-    "manual": "人工复核触发范围、冲突和验收证据"
+    "hooks": [
+      "rulehub add 预览重复条款、预算及三端变动，rulehub sync 写入前核对规则源版本"
+    ],
+    "manual": "复核同义约束、触发范围、冲突、实际入口和验收证据"
   },
   "windows-automation": {
     "manual": "检查 Windows 运行环境、命令和编码"

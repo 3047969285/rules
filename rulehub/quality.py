@@ -1,5 +1,6 @@
 """只读检查函数范围与复用线索。函数职责、调用链和复用边界需要结合上下文复核。"""
 import ast
+from collections import Counter
 from dataclasses import dataclass
 import hashlib
 import textwrap
@@ -34,6 +35,7 @@ class Function:
     parameters: int = 0
     private: bool = False
     lambda_body: bool = False
+    calls: tuple = ()
 
     def length_issue(self):
         length = self.end - self.start + 1
@@ -104,6 +106,8 @@ def java_functions(text, review, classes=None):
                     body = text[opening:token.start()]
                     source = clean[opening:token.start()]
                     member.notes = structure.java_structure(stack[-1][0][2], source, opening, newlines)
+                    if not TYPE.search(source):
+                        member.calls = tuple(m[2] for m in structure.JAVA_CALL.finditer(source) if not m[1])
                     if source.count(";") >= 3 and len(body.strip().splitlines()) >= 3:
                         member.body = textwrap.dedent(body).strip()
                         member.signature = structure.java_signature(header, source, body, LITERALS)
@@ -160,9 +164,11 @@ def python_functions(text, review, classes=None):
             fn = Function(node.name, node.lineno, node.end_lineno, id(scope))
             fn.indent = node.col_offset
             if review:
-                fn.notes = structure.python_structure(node)
                 params = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
-                receiver = isinstance(scope, ast.ClassDef) and params and params[0].arg in ("self", "cls")
+                receiver = None
+                if isinstance(scope, ast.ClassDef):
+                    receiver = params[0].arg if params and params[0].arg in ("self", "cls") else ""
+                fn.notes, fn.calls = structure.python_structure(node, receiver)
                 fn.parameters = len(params) - int(bool(receiver)) + bool(node.args.vararg) + bool(node.args.kwarg)
                 fn.private = node.name.startswith("_") and not node.name.startswith("__") and not node.decorator_list
             if review and len(node.body) >= 3:
@@ -219,7 +225,7 @@ def frontend_functions(records, classes):
 
 
 def review(source, ranges, duplicates, report, scripts):
-    path, text = source
+    path, text, label = source
     classes = []
     members = list(frontend_functions(scripts[path], classes) if path in scripts
                    else functions(path.suffix, text, review=True, classes=classes))
@@ -229,29 +235,29 @@ def review(source, ranges, duplicates, report, scripts):
     for start, end in classes:
         if end - start + 1 > 300 and changes.intersects(ranges, start, end):
             notes.append((start, f"类职责复核，共 {end - start + 1} 行，先看是否有多个独立的变化原因。"))
-    fragments = structure.fragments(members, text)
+    fragments = structure.fragments(members)
     for fn in members:
         touched = changes.intersects(ranges, fn.start, fn.end, fn.indent)
         if fn.body:
             digest = hashlib.sha256((fn.signature or fn.body).encode()).digest()
             raw = hashlib.sha256(fn.body.encode()).digest()
             group = duplicates.setdefault((path.suffix, digest), [])
-            group.append((f"{path.name}:{fn.start}", touched, raw))
+            group.append((f"{label}:{fn.start}", touched, raw))
         if not touched:
             continue
         checked += 1
         if problem := fn.length_issue():
-            print(f"{path.name}:{problem}")
+            print(f"{label}:{problem}")
             failures += 1
         if fn.delegate and fn.delegate != fn.name and (fn.scope, fn.delegate) in forwarding:
             notes.append((fn.start, "连续私有转发，确认是否能删去多余中间层。"))
         if fn.parameters > 5:
             notes.append((fn.start, f"参数过多候选，共 {fn.parameters} 个，核对是否属于同一业务对象。"))
-        if fn.start in fragments:
+        if (fn.scope, fn.name, fn.start) in fragments:
             notes.append((fn.start, "疑似零碎拆分，核对主流程中的单次调用短方法，保留独立语义和框架边界。"))
         notes.extend(fn.notes)
     for line, message in sorted(set(notes)):
-        print(f"复核 {path.name}:{line} {message}")
+        print(f"复核 {label}:{line} {message}")
     return checked, failures, len(set(notes))
 
 
@@ -262,6 +268,21 @@ def command(args):
     return inspect_sources(sources, ranges, report)
 
 
+def source_labels(paths):
+    """同名文件仅追加一级目录。仍有冲突时按输入顺序区分，不输出完整路径。"""
+    names = Counter(p.name for p in paths)
+    labels = {}
+    for path in paths:
+        parent = path.parent
+        if names[path.name] > 1 and parent.name and parent != Path.home() and parent.name != "..":
+            labels[path] = parent.name + "/" + path.name
+        else:
+            labels[path] = path.name
+    counts = Counter(labels.values())
+    return {p: name if counts[name] == 1 else f"文件{i}/{name}"
+            for i, (p, name) in enumerate(labels.items(), 1)}
+
+
 def inspect_sources(sources, ranges, report=None):
     report = report or {}
     scripts = frontend.parse({p: t for p, t in sources.items()
@@ -269,10 +290,12 @@ def inspect_sources(sources, ranges, report=None):
     duplicates = {}
     checked = failures = reminders = 0
     compare = any(ranges.get(p) != [] for p in sources)
+    labels = source_labels(sources)
     for path, text in sources.items():
         if not compare or (path.suffix in frontend.EXTENSIONS and path not in scripts):
             continue
-        total, issues_found, count = review((path, text), ranges.get(path), duplicates, report.get(path, []), scripts)
+        source = (path, text, labels[path])
+        total, issues_found, count = review(source, ranges.get(path), duplicates, report.get(path, []), scripts)
         checked += total
         failures += issues_found
         reminders += count

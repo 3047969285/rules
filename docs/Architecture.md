@@ -32,6 +32,12 @@ rulehub sync --dry-run
 
 确认差异后执行 `rulehub sync`。按需规则的触发说明进入技能目录，注册本身不新增 Hook。对于 macOS V4，先读待复核的规则、模板和生成物，再运行 `profile.py review`。检查候选摘要后，以 `profile.py review --accept <候选摘要>` 更新基线。内容变化会使旧摘要失效。随后用 `profile.py deploy` 部署，核对实际使用的入口、Hook 与客户端信任后运行 `rulehub audit`。若另有安装目录，须使用一致的驱动和基线。
 
+## 预览和写入如何保持一致
+
+`RuleDraft` 收集一条规则的输入，`plan_import` 得出待写文件及影响摘要。预览和应用共用检查与渲染器，只有 `ImportPlan.apply` 写入规则源。常驻体积由 `model` 统一统计，入口使用同步时的组装逻辑。同步在渲染前记录受管文件，在创建快照时复核原值，发现并发改动则提示重试。
+
+阶段评审和推进共用 `stage_inputs`。报告与状态通过 `files.commit` 一起写入，写入前后都检查只读依据，冲突时仅撤回仍属于本次的改动。这是本地文件内容比对，不提供跨进程排他锁。
+
 ## 代码检查的边界
 
 `quality` 按 Git 改动范围汇总函数和位置。`structure` 分析 Java 与 Python 的控制流和重复候选。函数摘要只在当前命令中比较。前端文件共用一个 Node 子进程，传入文本并只返回位置与结构计数，避免逐文件启动和运行项目代码。`checkstyle` 读取项目报告，复用现有规范。`privacy` 和写前守卫共用凭证模式，不扩大 Hook 事件范围。

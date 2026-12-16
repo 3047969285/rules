@@ -63,7 +63,8 @@ def commit(before, after):
                 raise Conflict("检测到并发修改，请重新检查")
             replace(path, data)
             done.append(path)
-        if any(read(p) != value for p, value in after.items()):
+        # 只读依赖也要复查，防止写入过程中依据变化却保留旧结论。
+        if any(read(p) != value for p, value in {**before, **after}.items()):
             raise Conflict("写入后的内容与预期不一致")
     except BaseException as error:
         left = []

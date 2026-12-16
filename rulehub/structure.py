@@ -10,6 +10,7 @@ PY_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 PY_SCOPES = PY_FUNCTIONS + (ast.Lambda, ast.ClassDef)
 PY_LOOPS = (ast.For, ast.AsyncFor, ast.While)
 PY_BRANCHES = PY_LOOPS + (ast.If, ast.IfExp, ast.ExceptHandler)
+JAVA_CALL = re.compile(r"(?:(?:\bthis\s*\.\s*)|(\.)\s*|(?<![\w$]))([\w$]+)\s*\(")
 JAVA_CONTROL = re.compile(r"\b(if|while|for|catch|switch|case)\b|[{};()]|"
                           r"\b([\w$]+)\s*(?:\.|::)\s*([\w$]+)(?=\s*(?:\(|[,)]))")
 STORE = re.compile(r"(?:\w*(?:Mapper|Repository|Dao|DAO)|mapper|repository|dao|jdbcTemplate)")
@@ -39,14 +40,15 @@ def python_loop(parent, child):
     return isinstance(parent, ast.comprehension) and child in parent.ifs
 
 
-def python_structure(node):
+def python_structure(node, receiver):
     """只归属当前函数。elif 与 if 同层，内层函数单独统计。"""
     count = deepest = 0
-    advice = []
+    advice, calls = [], []
     stack = [(node, 0, False)]
     while stack:
         parent, depth, loop = stack.pop()
-        for child in ast.iter_child_nodes(parent):
+        children = node.body if parent is node else ast.iter_child_nodes(parent)
+        for child in children:
             if isinstance(child, PY_SCOPES):
                 continue
             branch = isinstance(child, PY_BRANCHES) or type(child).__name__ == "match_case"
@@ -57,15 +59,21 @@ def python_structure(node):
             deepest = max(deepest, level)
             inside = loop or python_loop(parent, child)
             stack.append((child, level, inside))
-            if not inside or not isinstance(child, ast.Call) or not isinstance(child.func, ast.Attribute):
+            if not isinstance(child, ast.Call):
                 continue
-            receiver = child.func.value
-            if (getattr(receiver, "id", getattr(receiver, "attr", "")) in {"cursor", "session", "db", "connection"}
+            if receiver is None and isinstance(child.func, ast.Name):
+                calls.append(child.func.id)
+            if not isinstance(child.func, ast.Attribute):
+                continue
+            owner = child.func.value
+            if receiver and isinstance(owner, ast.Name) and owner.id == receiver:
+                calls.append(child.func.attr)
+            if (inside and getattr(owner, "id", getattr(owner, "attr", "")) in {"cursor", "session", "db", "connection"}
                     and child.func.attr in {"execute", "query", "scalar"}):
                 advice.append((child.lineno, "疑似循环查询，核对调用次数和批量读取条件。"))
     if note := complexity(count, deepest):
         advice.append((node.lineno, note))
-    return advice
+    return advice, tuple(calls)
 
 
 def python_signature(node):
@@ -166,22 +174,21 @@ def java_parameters(header):
     return count
 
 
-def fragments(members, text):
-    """只提示同作用域内由一个入口串联的多段私有短方法，不因单个方法短而提示。"""
-    small = {(fn.scope, fn.name) for fn in members if fn.private and fn.end-fn.start < 4}
+def fragments(members):
+    """只比较同一作用域内可识别的调用。重名或重载方法无法唯一定位，跳过。"""
+    declarations = Counter((fn.scope, fn.name) for fn in members)
+    small = {(fn.scope, fn.name) for fn in members if fn.private and fn.end-fn.start < 4
+             and declarations[fn.scope, fn.name] == 1}
     if len(small) < 3:
         return set()
-    call = re.compile(r"(?<![\w$])([\w$]+)\s*\(")
-    counts = Counter(call.findall(text))
-    lines = text.splitlines()
+    counts = Counter((fn.scope, name) for fn in members for name in fn.calls)
     flagged = set()
     for parent in members:
-        body = "\n".join(lines[parent.start-1:parent.end])
-        unique = {name for name in call.findall(body) if name != parent.name
-                  and (parent.scope, name) in small and counts[name] == 2}
+        unique = {name for name in parent.calls if name != parent.name
+                  and (parent.scope, name) in small and counts[parent.scope, name] == 1}
         numbered = [n for n in unique if re.fullmatch(r"_*(?:step|part|processPart|stage)_?\d+", n, re.I)]
         if len(numbered) >= 3 or len(unique) >= 5:
-            flagged.add(parent.start)
+            flagged.add((parent.scope, parent.name, parent.start))
     return flagged
 
 
