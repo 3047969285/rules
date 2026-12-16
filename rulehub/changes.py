@@ -66,12 +66,37 @@ def diff(root, versions, paths=()):
     return result
 
 
+def repository(path):
+    return next((p for p in (path, *path.parents) if (p/".git").exists()), None)
+
+
+def comparison_files(directory, selected):
+    """仅查同一仓库显式指定子树内的跟踪文件，不跟随工作树中的链接。"""
+    folder = Path(directory).resolve(strict=True)
+    root = repository(folder)
+    paths = {path.resolve() for path in selected}
+    if not folder.is_dir() or not root or any(repository(path.parent) != root for path in paths):
+        raise ValueError("复用对照目录与本次文件必须位于同一 Git 工程")
+    suffixes = {p.suffix for p in paths} & {".py", ".java"}
+    if not suffixes:
+        raise ValueError("跨文件复用对照仅适用于 Java 或 Python 源码")
+    data = git(root, "ls-files", "-z", "--cached", "--", folder.relative_to(root))
+    for name in data.split(b"\0"):
+        candidate = root/os.fsdecode(name)
+        if not name or candidate.suffix not in suffixes or candidate in paths:
+            continue
+        if not candidate.is_relative_to(folder) or candidate.resolve() != candidate:
+            raise ValueError("复用范围内存在链接或越界路径，未完成检查")
+        if candidate.is_file():
+            yield candidate
+
+
 def working_set(paths):
     """每仓库按路径批量查询，新文件全检。其他仓库的文件或同名路径互不影响。"""
     groups = defaultdict(dict)
     for path in paths:
         real = path.resolve()
-        root = next((p for p in real.parents if (p/".git").exists()), None)
+        root = repository(real.parent)
         if not root:
             raise ValueError("未找到 Git 工程，去掉 --changed 可检查整份文件")
         groups[root][path] = real.relative_to(root)

@@ -210,3 +210,35 @@ class ChangeReviewTests(unittest.TestCase):
                              "def _inner(x):\n    return process(x)\n\n"
                              "@transaction\ndef _tx(x):\n    return _inner(x)\n")
         self.assertNotIn("转发", run("quality", str(self.file))[1])
+
+    def test_module_reuse_is_scoped_and_advisory(self):
+        shared = self.root/"shared"
+        shared.mkdir()
+        common = shared/"shared.py"
+        code = "def normalize(row):\n    x = parse(row)\n    validate(x)\n    return store(x)\n"
+        common.write_text(code+self.original)
+        self.git("add", "shared/shared.py")
+        self.git("-c","user.name=Fixture","-c","user.email=fixture@localhost","commit","-qm","shared")
+        self.file.write_text(code.replace("normalize", "submit"))
+        command = ("quality", "--changed", "--reuse-root", str(shared), str(self.file))
+        rc, out, _ = run(*command)
+        self.assertEqual(rc, 0)
+        self.assertIn("相同实现", out)
+        self.assertIn("shared.py", out)
+        self.assertNotIn("超过 60 行", out)
+        self.assertNotIn("相同实现", run("quality", "--changed", str(self.file))[1])
+        with TemporaryDirectory() as outside:
+            self.assertEqual(run("quality", "--reuse-root", outside, str(self.file))[0], 2)
+        common.unlink()
+        common.symlink_to(self.file)
+        self.assertEqual(run(*command)[0], 2)
+
+    def test_unused_private_methods_and_delegation(self):
+        path = self.root/"Orders.java"
+        path.write_text("class Orders { private int unused() { return 1; } }")
+        self.assertIn("未见引用", run("quality", str(path))[1])
+        for body in ("@Deprecated private int unused() { return 1; }",
+                     "private int used(){return 1;} int call(){return used();}",
+                     "private int used(){return 1;} Object callback(){return this::used;}"):
+            path.write_text("class Orders { " + body + " }")
+            self.assertNotIn("未见引用", run("quality", str(path))[1])

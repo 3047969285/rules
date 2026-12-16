@@ -6,7 +6,9 @@ import re
 import sys
 
 from _cfg import changes, enabled, in_scope, log_violation, new_text, trial
-from rulehub.quality import issues as length_issues
+from rulehub import java_source, mapper, quality
+from bisect import bisect_right
+from pathlib import Path
 from rulehub.task import tests_allowed
 from rulehub.verification import is_source, is_test_file, project_root
 
@@ -16,20 +18,13 @@ METHOD = re.compile(r"^ {4}(?:public|protected|private)\s+(?:static\s+)?(?:final
 IFACE_METHOD = re.compile(r"^ {4}(?=[\w<])(?!return |throw |new )[\w<>\[\],?\s]+\s+\w+\s*\([^)]*\)\s*;$")
 
 JAVA_RULES = [
-    (re.compile(r"^\s{8,}.*Pattern\.compile\("), "方法体内禁止 Pattern.compile，改类级 static final"),
+    (re.compile(r"^[ \t]{8,}.*Pattern\s*\.\s*compile\s*\(", re.M), "方法体内禁止 Pattern.compile，改类级 static final"),
     (re.compile(r"@(?:Select|Insert|Update|Delete)\b"), "Mapper 禁止注解 SQL，写进 XML"),
-    (re.compile(r"throw new (?:RuntimeException|Exception|Throwable)\("), "禁止直接抛 RuntimeException/Exception，用业务异常"),
-    (re.compile(r"new Thread\(|Executors\."), "禁止 new Thread / Executors，用 ThreadPoolExecutor"),
+    (re.compile(r"\bthrow\s+new\s+(?:java\.lang\.)?(?:RuntimeException|Exception|Throwable)\s*\("), "禁止直接抛 RuntimeException/Exception，用业务异常"),
+    (re.compile(r"\bnew\s+(?:java\.lang\.)?Thread\s*\(|\bExecutors\s*\."), "禁止 new Thread / Executors，用 ThreadPoolExecutor"),
     (re.compile(r"log\.\w+\(\s*\"[^\"]*\"\s*\+"), "日志禁止字符串拼接，用 {} 占位符"),
     (re.compile(r"catch\s*\([^)]*\)\s*\{\s*\}"), "禁止空 catch"),
 ]
-XML_RULES = [
-    (re.compile(r"select\s+(?:\w+\.)?\*", re.I), "禁止 SELECT *，须显式列名"),
-    (re.compile(r"\$\{"), "禁止 ${} 拼接，改用 #{}"),
-    (re.compile(r"where\s+1\s*=\s*1", re.I), "禁止 WHERE 1=1，用 <where>"),
-]
-
-
 RULE_OF = [("Pattern.compile", "java-05-code-style"), ("Thread", "java-05-code-style"), ("空 catch", "java-05-code-style"),
            ("注解 SQL", "java-03-mapper-xml"), ("SELECT", "java-03-mapper-xml"), ("${}", "java-03-mapper-xml"),
            ("WHERE 1=1", "java-03-mapper-xml"), ("RuntimeException", "java-06-error-log-security"),
@@ -50,29 +45,17 @@ def is_mapper_xml(path, text):
     return path.endswith(".xml") and (is_source(path) or re.search(r"<mapper(?:\s|>)", text))
 
 
-def line_issues(lines, rules, skip_comments):
-    out, in_doc = [], False
-    for i, line in enumerate(lines, 1):
-        s = line.strip()
-        if skip_comments:
-            if s.startswith("/*"):
-                in_doc = not s.endswith("*/")
-                continue
-            if in_doc:
-                in_doc = "*/" not in s
-                continue
-            if s.startswith("//"):
-                continue
-        out += [f"{i}: {msg}" for rx, msg in rules if rx.search(line)]
-    return out
+def content_issues(text):
+    clean = java_source.mask(text, preserve_quotes=True)
+    newlines = [i for i, c in enumerate(text) if c == "\n"]
+    found = {(bisect_right(newlines, match.start())+1, message)
+             for pattern, message in JAVA_RULES for match in pattern.finditer(clean)}
+    return [f"{line}: {msg}" for line, msg in sorted(found)]
 
 
-def scan_xml(lines):
-    return line_issues(lines, XML_RULES, False)
-
-
-def scan_java(lines):
-    out = line_issues(lines, JAVA_RULES, True)
+def scan_java(text):
+    lines = text.splitlines()
+    out = content_issues(text)
     in_doc = False
     for i, line in enumerate(lines, 1):
         s = line.strip()
@@ -108,9 +91,9 @@ def pre(path, tool_input, session_id=""):
     text = new_text(tool_input)
     violations = []
     if path.endswith(".java"):
-        violations = line_issues(text.splitlines(), JAVA_RULES, True)
+        violations = content_issues(text)
     elif is_mapper_xml(path, text):
-        violations = scan_xml(text.splitlines())
+        violations = mapper.issues(text)
     if violations:
         log_issues("java_guard", violations)
         enforced = [v for v in violations if not trial(rule_of(v))]
@@ -129,22 +112,28 @@ def pre(path, tool_input, session_id=""):
         return ("ask", "；".join(reasons))
 
 
-def post(path):
-    if not os.path.exists(path):
-        return
-    with open(path, encoding="utf-8", errors="replace") as f:
-        text = f.read()
-    lines = text.splitlines()
-    if path.endswith(".java"):
-        issues = list(length_issues(".java", text)) + scan_java(lines)
-    else:
-        issues = scan_xml(lines) if "<mapper" in text else []
-    if issues:
-        log_issues("java_guard_post", issues)
-        issues = [i for i in issues if not trial(rule_of(i))]
-    if issues:
-        msg = f"Java 规则体系扫描 {os.path.basename(path)} 发现疑似违规（启发式 请核对后修复）:\n" + "\n".join(issues[:20])
-        return msg
+def post(paths):
+    texts = {Path(path): Path(path).read_text(encoding="utf-8", errors="replace") for path in paths}
+    java = {p: t for p, t in texts.items() if p.suffix == ".java"}
+    try:
+        parsed = java_source.parse(java)
+    except ValueError as error:
+        # 一个未写完的文件不能让其它文件的写后检查静默消失。
+        parsed = {}
+        yield "Java 方法边界未完整核验，请在交付前重新运行 quality。" + str(error)
+    for path, text in texts.items():
+        if path.suffix == ".java":
+            issues = scan_java(text)
+            if path in parsed:
+                methods = quality.java_functions(text, False, parsed=parsed[path])
+                issues[:0] = [msg for fn in methods if (msg := fn.length_issue())]
+        else:
+            issues = mapper.issues(text) if is_mapper_xml(str(path), text) else []
+        if issues:
+            log_issues("java_guard_post", issues)
+            issues = [i for i in issues if not trial(rule_of(i))]
+        if issues:
+            yield f"Java 规则体系扫描 {path.name} 发现疑似违规（启发式 请核对后修复）:\n" + "\n".join(issues[:20])
 
 
 def main():
@@ -152,19 +141,19 @@ def main():
         return
     data = json.load(sys.stdin)
     before = data.get("hook_event_name") == "PreToolUse"
-    results = []
+    results, paths = [], []
     for inp in changes(data):
         path = inp.get("file_path", "")
         if not path or not in_scope(path):
             continue
         if before:
             result = pre(path, inp, data.get("session_id", ""))
+            if result:
+                results.append(result)
         elif path.endswith((".java", ".xml")) and os.path.isfile(path):
-            result = post(path)
-        else:
-            continue
-        if result:
-            results.append(result)
+            paths.append(path)
+    if paths:
+        results.extend(post(paths))
     if not results:
         return
     if before:

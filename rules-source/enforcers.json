@@ -11,7 +11,7 @@
   },
   "java-03-mapper-xml": {
     "hooks": [
-      "java_guard(写前拦截): SELECT *、${}、WHERE 1=1、注解 SQL"
+      "java_guard(写前拦截): XML 结构与局部 SQL 多行检查，SELECT *、${}、WHERE 1=1、注解 SQL"
     ],
     "manual": "动态 SQL 写法靠审查"
   },
@@ -24,7 +24,7 @@
   "java-05-code-style": {
     "hooks": [
       "java_guard(写前拦截): 方法体内 Pattern.compile、new Thread/Executors、空 catch",
-      "java_guard(写后提示): 常见 Java 方法或构造器超过 60 行"
+      "java_guard(写后提示): JDK 语法树核对方法、构造器及 Lambda 的 60 行上限"
     ],
     "manual": "复杂声明需核对实际范围。人工检查职责、拆分、格式、集合、控制语句"
   },
@@ -63,9 +63,9 @@
   "craft-excellence": {
     "hooks": [
       "stop_gate: Java 编译",
-      "evidence_gate(结束前): 按工程核对本轮全套命令、退出状态和实际测试结果",
+      "evidence_gate(结束前): 按工程核对本轮全套命令、退出状态、实际测试结果和声明数量",
       "rule_review(仅本轮获授权后外部复核): 声称完成是否有对应验证",
-      "rulehub quality: 函数长度、分支、类和形参规模。Java 与 Python 另提示相似、转发、零碎拆分与循环数据访问",
+      "rulehub quality: 函数长度、分支、类和形参规模。Java 与 Python 对照指定目录的相似实现，提示转发、零碎拆分与循环数据访问",
       "evidence_gate(结束提示): 成功编辑且位于当前目录内的支持源码，不自动拆分或合并",
       "rulehub preflight、git-check: 分别确认暂存或指定提交版本的代码质量与保密范围"
     ],
@@ -146,7 +146,7 @@
   "java-12-pipeline": {
     "hooks": [
       "stage_gate 检查接口、事务、Mapper 变更与阶段，核对已审文档和工程相对路径",
-      "rulehub task 核对红绿结果、评审材料与报告版本，终审核对实现评审和源码摘要，支持重开阶段、升级任务和按会话限时跳过"
+      "rulehub task 核对红绿结果、评审材料与报告版本，终审核对实现评审与源码、资源和构建输入摘要，支持重开阶段、升级任务和按会话限时跳过"
     ],
     "manual": "难度判断是否合理靠评审员抽查"
   },

@@ -122,21 +122,19 @@ def iteration_argument(source, offset):
     return bool(re.search(r"->|::", source[offset:offset+512].split(";", 1)[0]))
 
 
-def java_structure(owner, clean, start, newlines):
+def java_structure(owner, clean, start, newlines, loops):
     """while 条件和传统 for 后两段会重复执行，初始化和增强 for 的取数只执行一次。"""
     notes, blocks, arguments = [], [], []
-    branches = depth = deepest = loops = 0
+    branches = depth = deepest = 0
     pending = None
     for token in JAVA_CONTROL.finditer(clean):
         word, receiver, method = token.groups()
         if receiver:
             line = bisect_right(newlines, start + token.start()) + 1
-            loop = loops or any(arguments) or (not arguments and pending in ("for", "while"))
+            loop = bisect_right(loops, start + token.start()) % 2 or any(arguments)
             notes.extend((line, msg) for msg in java_calls(owner, receiver, method, loop))
         elif token[0] == "(":
-            arguments.append((not arguments and pending == "while") or iteration_argument(clean, token.start()))
-        elif token[0] == ";" and pending == "for" and len(arguments) == 1:
-            arguments[-1] = True
+            arguments.append(iteration_argument(clean, token.start()))
         elif token[0] == ")" and arguments:
             arguments.pop()
         elif word:
@@ -145,35 +143,17 @@ def java_structure(owner, clean, start, newlines):
         elif token[0] == "{":
             blocks.append(pending)
             depth += int(bool(pending))
-            loops += int(pending in ("for", "while"))
             deepest = max(deepest, depth)
             pending = None
         elif token[0] == "}" and blocks:
             closed = blocks.pop()
             depth -= int(bool(closed))
-            loops -= int(closed in ("for", "while"))
             pending = None
         elif not arguments:
             pending = None
     if note := complexity(branches, deepest):
         notes.append((bisect_right(newlines, start) + 1, note))
     return sorted(set(notes))
-
-
-def java_parameters(header):
-    """泛型内的逗号不计入形参数量。"""
-    params = header.partition("(")[2].partition(")")[0].strip()
-    if not params:
-        return 0
-    count, depth = 1, 0
-    for ch in params:
-        if ch == "<":
-            depth += 1
-        elif ch == ">":
-            depth -= 1
-        elif ch == "," and depth == 0:
-            count += 1
-    return count
 
 
 def fragments(members):

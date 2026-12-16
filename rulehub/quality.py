@@ -8,17 +8,10 @@ from bisect import bisect_right
 from pathlib import Path
 import re
 
-from . import changes, checkstyle, frontend, structure
+from . import changes, checkstyle, frontend, java_source, structure
 
 LIMIT = 60
-# 只解析 Java 源码的结构边界，不编译、不加载工程。忽略注释、字符及字符串中的括号。
-LITERALS = re.compile(r'''//[^\n]*|/\*.*?\*/|""".*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*' ''', re.S | re.X)
-ANNOTATION = re.compile(r"@(?!interface\b)[\w$.]+(?:\s*\((?:[^()]|\([^()]*\))*\))?")
-METHOD = re.compile(r"([\w$]+)\s*\([^(){};]*\)\s*(?:\[\s*\]\s*)*(?:throws\s+[\w$.,\s]+)?$")
 TYPE = re.compile(r"\b(class|interface|record|enum)\s+([\w$]+)")
-ANONYMOUS = re.compile(r"\b(new)\s+([\w$.]+)\s*(?:<[^;{}()]*>)?\s*\((?:[^;{}()]|\([^;{}()]*\))*\)\s*$")
-
-
 FORWARD = re.compile(r"\s*(?:return\s+)?(?:this\.)?([\w$]+)\s*\(([\w$,\s]*)\)\s*;\s*")
 
 
@@ -44,81 +37,41 @@ class Function:
             return f"{self.start}: {self.name} 共 {length} 行，超过 {LIMIT} 行。先消除重复，再按职责整理，避免碎片化。"
 
 
-def java_declaration(header, parent):
-    if "=" in header or re.search(r"\bnew\b", header):
-        return ""
-    if method := METHOD.search(header):
-        return method[1]
-    if parent[1] == "record" and re.fullmatch(r"\s*(?:(?:public|protected|private)\s+)?" +
-                                             re.escape(parent[2]) + r"\s*", header):
-        return parent[2]
-    return ""
-
-
-LAMBDA = re.compile(r"(\([^(){};]*\)|[\w$]+)\s*->\s*$")
-FIELD_EXPRESSION = re.compile(r"=\s*(?:<[^;{}=]+>\s*)?(\([^(){};]*\)|[\w$]+)\s*->")
-
-
-def java_member(header, parent, offset, newlines, block):
-    """识别声明。switch 的箭头不表示 Lambda，普通方法的声明以左花括号结束。"""
-    arrow = LAMBDA.search(header) if block else FIELD_EXPRESSION.search(header)
-    if arrow and not re.search(r"\b(?:case|default)\b", header[:arrow.end()]):
-        first = bisect_right(newlines, offset + arrow.start(1)) + 1
-        params = structure.java_parameters(arrow[1]) if "(" in arrow[1] else 1
-        return Function("Lambda", first, 0, parameters=params, lambda_body=True)
-    if not block or not parent:
-        return None
-    name = java_declaration(header, parent[0])
-    if name:
-        first = offset + len(header) - len(header.lstrip())
-        return Function(name, bisect_right(newlines, first)+1, 0, parent[2],
-                        parameters=structure.java_parameters(header))
-
-
-def java_functions(text, review, classes=None):
-    """按词法边界遍历常规声明，忽略注释和字符串。每层记录类型、方法、块起点及声明。"""
-    clean = LITERALS.sub(lambda m: " " * len(m[0]), text)
-    clean = ANNOTATION.sub(lambda m: " " * len(m[0]), clean)
+def java_functions(text, review, classes=None, parsed=None):
+    """声明与循环来自同一份语法树。词法掩码仅用于签名、转发、调用和相似度提示。"""
+    path = Path("Input.java")
+    members, loops = parsed if parsed is not None else java_source.parse({path: text})[path]
+    clean = java_source.mask(text)
     newlines = [i for i, ch in enumerate(text) if ch == "\n"]
-    stack, start = [], 0
-    for token in re.finditer(r"[{};]", clean):
-        header = clean[start:token.start()]
-        parent = stack[-1] if stack and stack[-1][0] else None
-        if token[0] == "{":
-            kind = TYPE.search(header) or ANONYMOUS.search(header)
-            member = None if kind else java_member(header, parent, start, newlines, True)
-            if member and not member.lambda_body:
-                member.private = bool(re.search(r"\bprivate\b", header) and "@" not in text[start:token.start()]
-                                      and "synchronized" not in header)
-            stack.append((kind, member, token.end(), header))
-        elif token[0] == ";" and parent and "->" in header:
-            if member := java_member(header, parent, start, newlines, False):
-                member.end = bisect_right(newlines, token.start()) + 1
-                yield member
-        elif token[0] == "}" and stack:
-            kind, member, opening, header = stack.pop()
-            end = bisect_right(newlines, token.start()) + 1
-            if kind and classes is not None:
-                first = opening - 1 - len(header) + kind.start()
-                classes.append((bisect_right(newlines, first)+1, end))
-            if member:
-                member.end = end
-                if review and not member.lambda_body:
-                    body = text[opening:token.start()]
-                    source = clean[opening:token.start()]
-                    member.notes = structure.java_structure(stack[-1][0][2], source, opening, newlines)
-                    if not TYPE.search(source):
-                        member.calls = tuple(m[2] for m in structure.JAVA_CALL.finditer(source) if not m[1])
-                    if source.count(";") >= 3 and len(body.strip().splitlines()) >= 3:
-                        member.body = textwrap.dedent(body).strip()
-                        member.signature = structure.java_signature(header, source, body, LITERALS)
-                    member.delegate = java_forward(header if member.private else "", body)
-                yield member
-        elif token[0] == "}" and review:
-            raise ValueError("Java 声明边界不完整，未完成检查")
-        start = token.end()
-    if stack and review:
-        raise ValueError("Java 声明边界不完整，未完成检查")
+    for kind, start, end, data in members:
+        first = bisect_right(newlines, start)+1
+        last = bisect_right(newlines, end-1)+1
+        if kind == "type":
+            if classes is not None:
+                classes.append((first, last))
+            continue
+        if kind == "lambda":
+            yield Function("Lambda", first, last, parameters=int(data[0]), lambda_body=True)
+            continue
+        opening, scope, params, name, owner, annotations = data
+        header = clean[start:opening]
+        for a, b in annotations:
+            header = header[:a-start]+" "*(b-a)+header[b-start:]
+        first = bisect_right(newlines, start+len(header)-len(header.lstrip()))+1
+        fn = Function(name, first, last, scope, parameters=params)
+        if review:
+            fn.private = bool(re.search(r"\bprivate\b", header) and not annotations
+                              and "synchronized" not in header)
+            body = text[opening+1:end-1]
+            source = clean[opening+1:end-1]
+            fn.notes = structure.java_structure(owner, source, opening+1, newlines, loops)
+            if not TYPE.search(source):
+                fn.calls = tuple(m[2] for m in structure.JAVA_CALL.finditer(source) if not m[1])
+            if source.count(";") >= 3 and len(body.strip().splitlines()) >= 3:
+                fn.body = textwrap.dedent(body).strip()
+                fn.signature = structure.java_signature(header, source, body, java_source.LITERALS)
+            fn.delegate = java_forward(header if fn.private else "", body)
+        yield fn
 
 
 def java_forward(header, body):
@@ -230,11 +183,15 @@ def frontend_functions(records, classes):
         yield fn
 
 
-def review(source, ranges, duplicates, report, scripts):
+def review(source, ranges, duplicates, report, parsed):
     path, text, label = source
     classes = []
-    members = list(frontend_functions(scripts[path], classes) if path in scripts
-                   else functions(path.suffix, text, review=True, classes=classes))
+    if path.suffix == ".java":
+        members = list(java_functions(text, True, classes, parsed))
+    elif path.suffix in frontend.EXTENSIONS:
+        members = list(frontend_functions(parsed, classes))
+    else:
+        members = list(python_functions(text, True, classes))
     forwarding = {(f.scope, f.name): f.delegate for f in members if f.delegate}
     checked = failures = 0
     notes = [(line, msg) for line, msg in report if changes.intersects(ranges, line, line)]
@@ -242,6 +199,7 @@ def review(source, ranges, duplicates, report, scripts):
         if end - start + 1 > 300 and changes.intersects(ranges, start, end):
             notes.append((start, f"类职责复核，共 {end - start + 1} 行，先看是否有多个独立的变化原因。"))
     fragments = structure.fragments(members)
+    names = Counter(re.findall(r"[\w$]+", java_source.mask(text))) if path.suffix == ".java" else {}
     for fn in members:
         touched = changes.intersects(ranges, fn.start, fn.end, fn.indent)
         if fn.body:
@@ -257,6 +215,8 @@ def review(source, ranges, duplicates, report, scripts):
             failures += 1
         if fn.delegate and fn.delegate != fn.name and (fn.scope, fn.delegate) in forwarding:
             notes.append((fn.start, "连续私有转发，确认是否能删去多余中间层。"))
+        if fn.private and names.get(fn.name) == 1:
+            notes.append((fn.start, "本文件未见引用的私有方法，核对反射、框架调用和保留原因。"))
         if fn.parameters > 5:
             notes.append((fn.start, f"参数过多候选，共 {fn.parameters} 个，核对是否属于同一业务对象。"))
         if (fn.scope, fn.name, fn.start) in fragments:
@@ -271,6 +231,11 @@ def command(args):
     sources = read_sources(dict.fromkeys(map(Path, args.files)))
     ranges = changes.working_set(sources) if args.changed else {}
     report = checkstyle.findings(args.checkstyle_report, sources)
+    if args.reuse_root:
+        related = read_sources(changes.comparison_files(args.reuse_root, sources))
+        sources.update(related)
+        ranges.update({p: [] for p in related})
+        print(f"额外对照 {len(related)} 个已跟踪文件，仅提示重复实现。")
     return inspect_sources(sources, ranges, report)
 
 
@@ -291,17 +256,19 @@ def source_labels(paths):
 
 def inspect_sources(sources, ranges, report=None):
     report = report or {}
-    scripts = frontend.parse({p: t for p, t in sources.items()
+    parsed = frontend.parse({p: t for p, t in sources.items()
                               if p.suffix in frontend.EXTENSIONS and ranges.get(p) != []})
+    compare = any(ranges.get(p) != [] for p in sources)
+    if compare:
+        parsed.update(java_source.parse({p: t for p, t in sources.items() if p.suffix == ".java"}))
     duplicates = {}
     checked = failures = reminders = 0
-    compare = any(ranges.get(p) != [] for p in sources)
     labels = source_labels(sources)
     for path, text in sources.items():
-        if not compare or (path.suffix in frontend.EXTENSIONS and path not in scripts):
+        if not compare or (path.suffix in frontend.EXTENSIONS and path not in parsed):
             continue
         source = (path, text, labels[path])
-        total, issues_found, count = review(source, ranges.get(path), duplicates, report.get(path, []), scripts)
+        total, issues_found, count = review(source, ranges.get(path), duplicates, report.get(path, []), parsed.get(path))
         checked += total
         failures += issues_found
         reminders += count
@@ -311,5 +278,5 @@ def inspect_sources(sources, ranges, report=None):
             print("复核" + label, "、".join(name for name, _, _ in group), "核对语义和权限后再决定是否提取。")
             reminders += 1
     print(f"检查 {len(sources)} 个文件、{checked} 个函数，超长 {failures} 处，复核提示 {reminders} 处。"
-          "Java 为静态估算，单一职责和复用需读代码确认。")
+          "Java 使用语法树，单一职责和复用需读代码确认。")
     return int(bool(failures))

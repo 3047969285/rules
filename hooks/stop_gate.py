@@ -5,10 +5,9 @@ import os
 import re
 import sys
 
-from _cfg import enabled, in_scope, log_violation, trial
+from _cfg import changes, enabled, in_scope, log_violation, trial
 
 from rulehub.verification import is_source, java_target, parse_command, project_root
-PATCH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.M)
 BUILD = re.compile(r"(?:mvnw?|gradlew?)(?:\.cmd|\.bat)?$")
 GOALS = {"compile", "test", "package", "verify", "install", "build", "compileJava", "classes"}
 
@@ -90,7 +89,8 @@ class BuildEvidence:
             if kind == "patch_apply_end":
                 paths = obj(inp.get("changes")).keys()
             elif name == "apply_patch":
-                paths = PATCH.findall(str(block.get("input") or inp.get("patch", "")))
+                patch = {"tool_name": name, "tool_input": block.get("input") or inp, "cwd": base}
+                paths = [entry["file_path"] for entry in changes(patch)]
             else:
                 paths = [inp.get("file_path")]
             roots = set()

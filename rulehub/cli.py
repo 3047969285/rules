@@ -407,6 +407,7 @@ def register_checks(sub):
     reader = sub.add_parser("quality", help="只读检查函数长度、结构与复用线索")
     reader.add_argument("files", nargs="+")
     reader.add_argument("--changed", action="store_true", help="仅检查所列文件相对 Git HEAD 改动的函数，新文件全检")
+    reader.add_argument("--reuse-root", metavar="DIR", help="只读对照同一 Git 工程目录的 Java 或 Python 实现")
     reader.add_argument("--checkstyle-report", metavar="XML", help="读取本次 Java 检查报告，仅提示")
     reader.set_defaults(fn=quality.command)
     local = sub.add_parser("privacy", help="本地扫描标准输入或 Git 暂存新增行，不显示原文")

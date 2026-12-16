@@ -11,8 +11,10 @@ def changes(data):
     """统一 Claude 文件操作和 Codex 的整段补丁。只把新增行交给内容守卫。"""
     inp = data.get("tool_input") or {}
     if data.get("tool_name") != "apply_patch":
-        return [inp]
-    patch = inp.get("command", "")
+        return [inp] if isinstance(inp, dict) else []
+    patch = inp
+    if isinstance(inp, dict):
+        patch = inp.get("command") or inp.get("patch") or inp.get("input")
     cwd = data.get("cwd") or os.getcwd()
     if not isinstance(patch, str) or not isinstance(cwd, str):
         return []

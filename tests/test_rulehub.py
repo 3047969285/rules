@@ -1032,6 +1032,9 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         cmd = "python3 - <<'X'\n" + "print('填充')\n" * 80 + "X\npython3 -m unittest discover -s tests\necho 收尾"
         out = "Ran 76 tests in 2.3s\n\nOK\n" + "后续无关输出\n" * 60
         turn = [U("跑测试"), USE("1", "Bash", command=cmd), RES("1", out), SAY("测试全过")]
+        # 复合命令不能证明测试成功。未作成功声明时仍需保留供复核的原始证据。
+        self.assertEqual(self.gate(turn)["decision"], "block")
+        turn[-1] = SAY("命令组合执行，测试结论待核对")
         self.gate(turn, env=self.stub('{"violations":[]}', record))
         seen = T.read(record)
         self.assertIn("含测试命令: unittest", seen)

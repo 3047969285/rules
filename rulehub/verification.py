@@ -3,7 +3,7 @@ import os
 import re
 import shlex
 from pathlib import Path
-from xml.etree import ElementTree
+from .results import fresh_reports, incomplete, totals, passed_count
 
 MARKERS = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
 SKIP = re.compile(r"(?i)^(-D(?:skipTests|maven\.test\.skip|skipITs)(?:=true)?|-Dtest=.+|-Dit\.test=.+|--tests(?:=.+)?|-x|--exclude-task(?:=.+)?|-pl|--projects(?:=.+)?|--dry-run|--collect-only|-k|-m|--filter|--fail-never|-fn|-h|--help|--version)$")
@@ -22,6 +22,24 @@ def is_test_file(path):
     return "/src/test/resources/" in name and project_root(path) is not None
 
 
+SUITES = {
+    "pom.xml": {"mvn"}, "build.gradle": {"gradle"}, "build.gradle.kts": {"gradle"},
+    "settings.gradle": {"gradle"}, "settings.gradle.kts": {"gradle"},
+    "pyproject.toml": {"pytest", "unittest"}, "pytest.ini": {"pytest", "unittest"},
+    "package.json": {"npm"}, "go.mod": {"go"}, "Cargo.toml": {"cargo"}, "Package.swift": {"swift"},
+}
+
+
+def matches_project(root, exe):
+    if not root:
+        return True
+    directory = Path(root)
+    declared = {name for marker, runners in SUITES.items() if (directory/marker).is_file() for name in runners}
+    if (directory/"tests").is_dir() and any((directory/"tests").glob("*.py")):
+        declared.update(("pytest", "unittest"))
+    return not declared or exe in declared
+
+
 def project_root(path, *, tests=False):
     """源码、任务与构建共用工程边界。Java 工程标记优先于 src/test。"""
     directory = os.path.realpath(path)
@@ -33,6 +51,8 @@ def project_root(path, *, tests=False):
             return directory
         if tests and not candidate and any(os.path.isdir(os.path.join(directory, name))
                                            for name in ("tests", "test", "__tests__")):
+            candidate = directory
+        if tests and not candidate and any((Path(directory)/marker).is_file() for marker in SUITES):
             candidate = directory
         if os.path.exists(os.path.join(directory, ".git")) or directory == os.path.realpath(os.path.expanduser("~")):
             break
@@ -72,6 +92,10 @@ def java_target(exe, args, cwd, goals):
     rest, run = iter(args), False
     for a in rest:
         key, eq, val = a.partition("=")
+        if a.startswith(options[0]) and key not in options:
+            if maven and a in ("-fae", "-ff", "-fn"):
+                continue
+            return False, None
         if key in options:
             target = val if eq else next(rest, "")
             if not target:
@@ -89,11 +113,20 @@ def java_suite(exe, args, cwd):
     run, cwd = java_target(exe, args, cwd, goals)
     filters = ("-DexcludedGroups=", "-Dtest=", "-Dit.test=", "-DtestFailureIgnore=",
                "-Dmaven.test.failure.ignore=", "-DskipITs=", "-Dsurefire.includes=", "-Dsurefire.excludes=", "-Dfailsafe.includes=",
-               "-Dfailsafe.excludes=", "-pl=", "-x", "--tests=", "--resume-from=", "-rf=", "-Dgroups=")
+               "-Dfailsafe.excludes=", "-pl", "-rf", "--test-dry-run", "-x", "--tests=", "--resume-from=", "-rf=", "-Dgroups=")
     full = run and not any(a in ("-N","--non-recursive","--resume-from","-rf","-Dskip") or
                            a.startswith(filters) for a in args) and not any(SKIP.match(a) or a.startswith(("-DskipTests=", "-Dmaven.test.skip="))
                            and not a.endswith("=false") for a in args)
     return full, cwd if run else None
+
+
+def runner(command):
+    exe, args, _ = parse_command(command, None)
+    if re.fullmatch(r"python[0-9.]*", exe) and "-m" in args:
+        pos = args.index("-m")+1
+        exe = args[pos] if pos < len(args) else ""
+    return {"mvnw": "mvn", "gradlew": "gradle", "py.test": "pytest", "pnpm": "npm",
+            "yarn": "npm", "xcodebuild": "swift"}.get(exe, exe)
 
 
 def suite(command, cwd, *, java_only=False):
@@ -139,101 +172,11 @@ def suite(command, cwd, *, java_only=False):
             a.startswith(("-run=", "-test.run=", "--filter=", "--skip", "-only-testing", "-skip-testing")) or a.endswith((".js",".ts",".go",".swift")) or a in ("-run","-t","--test","--","--filter","--list-tests") for a in args)
     else:
         return False, None
-    return full and not any(SKIP.match(a) for a in args), os.path.realpath(cwd) if cwd else None
-
-
-SUMMARY = re.compile(r"Tests run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+),\s*Skipped:\s*(\d+)")
-GRADLE_SUMMARY = re.compile(r"(?im)^\s*(\d+) tests? completed(?:,\s*(\d+) failed)?(?:,\s*(\d+) skipped)?")
-INCOMPLETE = re.compile(
-    r"(?im)^\s*(?:\[(?:INFO|WARN|ERROR)\]\s*)?(?:Ran 0 tests?\b|no tests (?:ran|found|were run)\b|"
-    r"tests are skipped\b|FAILED\b|OK\s*\(.*\b(?:skipped|expected failures|unexpected successes)=[1-9]\d*|"
-    r"Tests?:\s*0 total\b|[#ℹ]\s+(?:skipped|todo|fail|cancelled)\s+[1-9]\d*\b|"
-    r".*\b[1-9]\d* (?:tests? )?(?:failed|skipped|deselected|ignored|pending|filtered out|errors?)\b|"
-    r"> Task [^\n]*:test SKIPPED\b|0 tests? completed\b)")
-
-
-def totals(output):
-    """取汇总行，前面模块的失败或跳过也必须保留。"""
-    rows = [tuple(map(int, row)) for row in SUMMARY.findall(output)]
-    if not rows:
-        rows = [(int(n), int(f or 0), 0, int(s or 0)) for n, f, s in GRADLE_SUMMARY.findall(output)]
-    if not rows:
-        return {}
-    count, failed, errors, skipped = rows[-1]
-    return dict(total=count, failed=max(f + e for _, f, e, _ in rows),
-                skipped=max(s for _, _, _, s in rows), passed=count-failed-errors-skipped)
-
-
-def incomplete(output):
-    counts = totals(output)
-    return bool(INCOMPLETE.search(output) or counts and (
-        counts["failed"] or counts["skipped"] or counts["passed"] <= 0))
+    env = r"(?:^|\s)(?:PYTEST_ADDOPTS|MAVEN_ARGS|GRADLE_OPTS|GOFLAGS)="
+    filtered = re.search(env, command if isinstance(command, str) else " ".join(command)) if exe else None
+    full = full and not filtered and not any(SKIP.match(a) for a in args)
+    return bool(full), os.path.realpath(cwd) if cwd else None
 
 
 def confirmed_result(command, output):
-    """退出成功之外还要有该测试工具的正向证据。未知输出交由人工复核。"""
-    text = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", output)
-    if incomplete(text):
-        return False
-    exe, args, _ = parse_command(command, None)
-    if exe == "rulehub":
-        return bool(re.search(r"(?m)^已记录绿（退出码 0），通过 [1-9]\d* 项", text))
-    if re.fullmatch(r"python[0-9.]*", exe) and "-m" in args:
-        exe = args[args.index("-m") + 1] if args.index("-m") + 1 < len(args) else ""
-    if exe in ("mvn", "mvnw"):
-        return bool(SUMMARY.search(text))
-    if exe in ("gradle", "gradlew"):
-        return bool(GRADLE_SUMMARY.search(text))
-    if exe == "unittest":
-        return bool(re.search(r"(?m)^\s*Ran [1-9]\d* tests?\b[^\n]*\s+OK\s*$", text))
-    if exe in ("pytest", "py.test"):
-        return bool(re.search(r"(?im)^[=\s]*[1-9]\d* passed\b", text))
-    if exe in ("npm", "pnpm", "yarn"):
-        rows = re.findall(r"(?im)^\s*Tests?:?\s+(\d+) passed(?:,\s*(\d+) total|\s*\((\d+)\))?", text)
-        if rows:
-            return all(int(passed) > 0 and int(total or count or passed) == int(passed)
-                       for passed, total, count in rows)
-        return bool(re.search(r"(?im)^\s*(?:[1-9]\d* passing\b|[#ℹ]\s+pass [1-9]\d*\b)", text))
-    if exe == "go":
-        return any("no tests to run" not in line for line in re.findall(r"(?m)^ok\s+\S+[^\n]*", text))
-    if exe == "cargo":
-        return bool(re.search(r"(?m)^test result: ok\. [1-9]\d* passed\b", text))
-    if exe in ("swift", "xcodebuild"):
-        return bool(re.search(r"(?i)\bExecuted [1-9]\d* tests?,? with 0 failures?\b", text))
-    return False
-
-
-def fresh_reports(project, started_ns):
-    """静默构建仅取本轮标准测试报告的根节点计数，校验完整性，不记录用例详情。"""
-    total = failed = skipped = 0
-    for base, dirs, _ in os.walk(os.path.realpath(project)):
-        dirs[:] = [d for d in dirs if d not in (".git", "node_modules", ".gradle", ".idea", "src", "build", "target")]
-        for pattern in ("target/surefire-reports", "target/failsafe-reports", "build/test-results/test"):
-            folder = Path(base) / pattern
-            if not folder.is_dir() or folder.resolve() != folder.absolute():
-                continue
-            for report in folder.glob("TEST-*.xml"):
-                if report.is_symlink() or not report.is_file() or report.stat().st_mtime_ns < started_ns:
-                    continue
-                try:
-                    cases, defects = 0, False
-                    with report.open("rb") as stream:
-                        for _, element in ElementTree.iterparse(stream):
-                            if element.tag == "testcase":
-                                cases += 1
-                            if element.tag in {"failure", "error", "skipped"}:
-                                defects = True
-                            if element.tag != "testsuite":
-                                element.clear()
-                    if element.tag != "testsuite" or cases != int(element.get("tests", "-1")):
-                        return {}
-                    count, failures, errors, omitted = (int(element.get(key, "0")) for key in
-                                                       ("tests", "failures", "errors", "skipped"))
-                    if defects or min(count, failures, errors, omitted) < 0:
-                        return {}
-                    total += count
-                    failed += failures + errors
-                    skipped += omitted
-                except (ValueError, LookupError, ElementTree.ParseError):
-                    return {}
-    return dict(total=total, failed=failed, skipped=skipped, passed=total-failed-skipped) if total else {}
+    return bool(passed_count(runner(command), output))

@@ -9,7 +9,7 @@ alwaysApply: false
 ## 基本要求
 - 每个 Mapper 在 `resources/mapper` 下有同名 XML，namespace 与 id 一致
 - SQL 写在 XML，**禁止**在 Mapper 接口用 `@Select/@Insert/@Update/@Delete` 承载业务 SQL
-- **禁止** `SELECT *` 或 `SELECT t.*`，须显式列名，多表列加别名
+- **禁止** `SELECT *` 或 `SELECT t.*`，须显式列名，多表列加别名。检查跨行、CDATA、XML 注释、动态标签和引用片段展开后的 SQL。修改条件时核对最终绑定参数与执行范围，局部文本检查不能代替实际 SQL 验证
 
 ## 动态 SQL
 - 可选条件与按需更新必须用动态标签

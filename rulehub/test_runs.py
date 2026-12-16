@@ -8,37 +8,67 @@ import subprocess
 import time
 
 from . import files, review_run
-from .verification import MARKERS, fresh_reports, incomplete, suite, totals
+from .results import fresh_reports, incomplete, totals
+from .verification import MARKERS, runner, suite
 
 
 def project_id(project):
     return hashlib.sha256(os.fsencode(os.path.realpath(project))).hexdigest()
 
 
-def source_digest(project):
-    """测试报告和构建产物不参与，捕获 Hook 之外的源码、测试和构建文件变化。"""
-    h = hashlib.sha256()
-    for root, dirs, names in os.walk(project):
-        dirs[:] = sorted(d for d in dirs if d not in {".git","target","build","node_modules",".gradle",".idea"})
+OUTPUT_DIRS = {".git", "target", "build", "node_modules", ".gradle", ".idea", "out"}
+INPUT_DIRS = {"src", "resources", "gradle", ".mvn", "buildSrc", "test", "tests"}
+BUILD_FILES = {*MARKERS, "mvnw", "mvnw.cmd", "gradlew", "gradlew.bat", "gradle.lockfile"}
+INPUT_TYPES = (".java", ".kt", ".scala", ".groovy", ".xml", ".yml", ".yaml", ".properties",
+               ".sql", ".gradle", ".kts", ".toml", ".versions", ".feature")
+
+
+def input_files(project):
+    """构建目录按位置排除。源码包里的 build、target 和任意格式测试数据都属于输入。"""
+    def unreadable(error):
+        raise ValueError("无法完整读取工程输入，未核验版本") from error
+
+    for root, dirs, names in os.walk(project, onerror=unreadable):
+        relative = Path(root).relative_to(project)
+        parts = set(relative.parts)
+        source = bool(parts & (INPUT_DIRS - {"buildSrc"}))
+        dirs[:] = sorted(d for d in dirs if d != ".git" and (source or d not in OUTPUT_DIRS))
+        for name in dirs:
+            if (Path(root)/name).is_symlink() and (source or name in INPUT_DIRS):
+                raise ValueError("构建或源码目录包含链接，需单独核实输入范围")
         for name in sorted(names):
-            if not (name.endswith((".java",".kt",".xml",".yml",".yaml",".properties",".sql",".gradle",".kts")) or name in MARKERS):
-                continue
-            p = Path(root)/name
-            if not p.is_symlink():
-                h.update(os.path.relpath(p, project).encode())
-                h.update(hashlib.sha256(p.read_bytes()).digest())
-    return h.hexdigest()
+            if source or name in BUILD_FILES or name.endswith(INPUT_TYPES):
+                path = Path(root)/name
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError("构建输入含链接或特殊文件，无法核实版本")
+                yield path
+
+
+def source_digest(project):
+    """分块读取二进制资源，只保留按相对路径排序的版本摘要。"""
+    version = hashlib.sha256(b"rulehub-inputs-v2")
+    for path in input_files(project):
+        version.update(os.fsencode(path.relative_to(project))+b"\0")
+        content = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(131072), b""):
+                content.update(block)
+        version.update(content.digest())
+    return version.hexdigest()
 
 
 def execute(tpath, kind, cmd, cwd, original):
     """先让旧结果失效，只在同一任务、同一版代码和本次运行仍有效时登记结果。"""
     path = Path(tpath)/(kind + ".json")
     full, target = suite(cmd, cwd, java_only=True)
-    current = source_digest(cwd)
     token = time.time_ns()
     pending = json.dumps({"time": token, "pending": True}).encode()
     task = Path(tpath)/"state.json"
-    files.commit({task: original, path: files.read(path)}, {path: pending})
+    # 红绿共享最新执行顺序。任何新运行在启动前先使旧绿失效，迟到结果不能覆盖更新的运行。
+    green = Path(tpath)/"green.json"
+    updates = {green: pending, path: pending}
+    files.commit({task: original, **{p: files.read(p) for p in updates}}, updates)
+    current = source_digest(cwd)
     if kind == "green" and (not full or target != os.path.realpath(cwd)):
         raise ValueError("绿阶段要求本工程的独立全套测试命令，不能跳过、过滤或切换工程")
     if kind == "red" and target != os.path.realpath(cwd):
@@ -49,7 +79,7 @@ def execute(tpath, kind, cmd, cwd, original):
         raise ValueError("测试命令超过 900 秒，之前的记录已失效")
     output = r.stdout + r.stderr
     out = review_run.redact(output)[-1500:]
-    counts = totals(output)
+    counts = totals(output, runner(cmd))
     if kind == "red" and r.returncode == 0:
         raise ValueError("红阶段要求测试先失败，但命令成功了。")
     if kind == "red" and (r.returncode in (126,127) or not re.search(
@@ -58,14 +88,17 @@ def execute(tpath, kind, cmd, cwd, original):
     if kind == "green":
         if r.returncode != 0 or incomplete(output):
             raise ValueError(f"全套测试失败、跳过或未执行，命令退出码 {r.returncode}\n" + out)
-        counts = counts or fresh_reports(cwd, token)
+        reports = fresh_reports(cwd, token, runner(cmd))
+        if reports and counts and reports != counts:
+            raise ValueError("本轮 XML 与控制台汇总不一致，请核实模块与执行范围")
+        counts = reports or counts
         if not counts or counts["failed"] or counts["skipped"] or counts["passed"] <= 0:
             raise ValueError("未确认本轮有效测试数量，请核对测试输出和本次生成的 JUnit 报告")
     if current != source_digest(cwd):
         raise ValueError("测试过程中源码发生变化，请重新运行")
     data = dict(cmd=review_run.redact(cmd), exit=r.returncode, tail=out, time=time.time(),
                 project=project_id(cwd), digest=current, full=full, totals=counts)
-    files.commit({task: original, path: pending}, {path: json.dumps(data, ensure_ascii=False, indent=1).encode()})
+    files.commit({task: original, **updates}, {path: json.dumps(data, ensure_ascii=False, indent=1).encode()})
     return data
 
 
