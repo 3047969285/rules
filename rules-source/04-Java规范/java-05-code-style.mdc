@@ -4,6 +4,10 @@ globs: "**/*.java"
 alwaysApply: false
 ---
 
+# 可读性与函数长度
+
+遵循 craft-excellence.mdc 的统一计数。每个新增或修改的方法和构造器最多 60 行，只承担一个明确职责。Service 主流程按业务顺序组织，复杂校验、批量查询和可复用转换按实际职责分离。避免无意义的层层转调，保留必要的分层契约和事务边界。
+
 # 代码格式
 - 4 空格缩进，禁止 Tab；单行不超过 120 字符；源文件 UTF-8
 - 大括号：左括号前不换行，else 与右括号同行
@@ -22,8 +26,7 @@ alwaysApply: false
 - 禁止内部类型和为去重写的内部适配器，见 `java-01-arch`
 
 # 集合与 Stream
-- **优先 Stream**：集合 filter/map/flatMap/collect/grouping 等转换聚合用 Stream，禁止传统 for 手搓
-- 单步遍历、需要 break 或 continue、带副作用及性能敏感的热点循环可使用 for，并在方案或注释中说明原因
+- 简单筛选、转换和聚合优先用清晰的 Stream。提前退出、带副作用、嵌套处理或热点路径可用更直观的循环。避免多次遍历、长链嵌套和在循环中逐条查库。
 - 返回集合不为 null，无数据返回空集合；foreach 中禁止 remove/add，用 Iterator
 - `Arrays.asList` 禁止 add/remove/clear
 - 重写 equals 必须重写 hashCode；Map 键对象必须重写两者

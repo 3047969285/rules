@@ -34,6 +34,9 @@ class PipelineBase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.proj = os.path.join(self.tmp.name, "shop")
         write(os.path.join(self.proj, "pom.xml"), "<project/>")
+        wrapper = os.path.join(self.proj, "mvnw")
+        write(wrapper, "#!/bin/sh\nif [ \"$2\" = '-Dfixture=fail' ]; then echo 'Tests run: 1, Failures: 1, Errors: 0, Skipped: 0'; exit 1; fi\necho 'Tests run: 1, Failures: 0, Errors: 0, Skipped: 0'\n")
+        os.chmod(wrapper, 0o755)
         self.docs = os.path.join(self.tmp.name, "devdocs")
         os.makedirs(self.docs)
         self.verdict_file = os.path.join(self.tmp.name, "verdict.txt")
@@ -79,10 +82,10 @@ class PipelineBase(unittest.TestCase):
         self.fill(tpath, level)
         for stage in task.STAGES[level]:
             if stage == "tests":
-                self.assertEqual(self.t("red", "--cmd", "false")[0], 0)
+                self.assertEqual(self.t("red", "--cmd", "./mvnw test -Dfixture=fail")[0], 0)
             if stage == "impl":
                 self.assertIsNone(task.gate_decision(self.src(), "s"))
-                self.assertEqual(self.t("green", "--cmd", "true")[0], 0)
+                self.assertEqual(self.t("green", "--cmd", "./mvnw test")[0], 0)
             self.advance_ok(tpath, stage)
             if stage == last:
                 return
@@ -177,10 +180,10 @@ class TaskCommandTests(PipelineBase):
         self.assertIn("「性能」维度", err)
         write(os.path.join(tpath, "test-plan.md"), plan("标准", skip=("性能", "并发")))
         self.assertIn("红的记录", self.t("review", "tests")[2])
-        code, _, err = self.t("red", "--cmd", "true")
+        code, _, err = self.t("red", "--cmd", "./mvnw test")
         self.assertEqual(code, 2)
         self.assertIn("先失败", err)
-        self.assertEqual(self.t("red", "--cmd", "false")[0], 0)
+        self.assertEqual(self.t("red", "--cmd", "./mvnw test -Dfixture=fail")[0], 0)
         self.advance_ok(tpath, "tests")
 
     def test_green_must_be_after_last_source_write_and_must_pass(self):
@@ -190,8 +193,8 @@ class TaskCommandTests(PipelineBase):
         code, _, err = self.t("review", "impl")
         self.assertEqual(code, 2)
         self.assertIn("绿的全套测试", err)
-        self.assertEqual(self.t("green", "--cmd", "false")[0], 2)
-        self.assertEqual(self.t("green", "--cmd", "true")[0], 0)
+        self.assertEqual(self.t("green", "--cmd", "./mvnw test -Dfixture=fail")[0], 2)
+        self.assertEqual(self.t("green", "--cmd", "./mvnw test")[0], 0)
         self.assertEqual(self.t("review", "impl")[0], 0)
         self.assertIsNone(task.gate_decision(self.src("Other.java"), "s"))
         code, _, err = self.t("advance", "impl")
@@ -290,7 +293,7 @@ class StageGateTests(PipelineBase):
         self.assertIsNone(task.gate_decision(self.src(test=True, name="OrderTest.java"), "s"))
         self.assertIn("先写测试", task.gate_decision(self.src(), "s")[1])
         write(os.path.join(tpath, "test-plan.md"), plan("小"))
-        self.assertEqual(self.t("red", "--cmd", "false")[0], 0)
+        self.assertEqual(self.t("red", "--cmd", "./mvnw test -Dfixture=fail")[0], 0)
         self.advance_ok(tpath, "tests")
         self.assertIsNone(task.gate_decision(self.src(), "s"))
         state = task.load_state(tpath)
@@ -306,7 +309,7 @@ class StageGateTests(PipelineBase):
         self.advance_ok(tpath, "api")
         self.assertIsNone(task.gate_decision(self.src(test=True, name="OrderTest.java"), "s"))
         write(os.path.join(tpath, "test-plan.md"), plan("标准"))
-        self.assertEqual(self.t("red", "--cmd", "false")[0], 0)
+        self.assertEqual(self.t("red", "--cmd", "./mvnw test -Dfixture=fail")[0], 0)
         self.advance_ok(tpath, "tests")
         self.assertIsNone(task.gate_decision(self.src(), "s"))
         decision, reason = task.gate_decision(self.src("Surprise.java"), "s")

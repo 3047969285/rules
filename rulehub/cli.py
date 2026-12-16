@@ -4,8 +4,8 @@ import json
 import os
 import sys
 
-from . import targets as T
-from . import enforcers, experiment, export, history, launchd, package, status, task
+from . import targets as T, quality, release, __version__
+from . import audit, files as managed, enforcers, experiment, export, history, launchd, package, status, task
 from .config import config, read_violations, reviewers, trial_rules
 from .importer import ImportFailed, import_file
 from .model import duplicate_lines, fix_source, load_rules
@@ -91,30 +91,30 @@ def cmd_sync(args):
             print(json.dumps({"systemMessage": warning}, ensure_ascii=False))
         else:
             print(warning, file=sys.stderr)
-    if not args.dry_run:
-        try:
-            history.snapshot(resolve_source(args.source), args.home)
-        except OSError:
-            pass
     roots, block = plan(args, rules)
-    failed = []
-    for root, files in roots:
+    prepared, failed, completed = [], [], []
+    errors = (OSError, ValueError, managed.Conflict, T.GuardError)
+    for root, rendered in roots:
+        entry = block[1] if block and root == os.path.dirname(block[0]) else None
         try:
-            rep = T.apply(root, files, args.dry_run, args.force)
-        except OSError as e:
-            failed.append(f"{root}: {e.strerror or e}")
+            prepared.append((root, T.prepare(root, rendered, args.force, entry)))
+        except errors as exc:
+            failed.append(f"{os.path.basename(root)}: {exc}")
+    if not args.dry_run and prepared:
+        history.snapshot(resolve_source(args.source), args.home)
+    for root, changes in prepared:
+        try:
+            rep = T.publish(changes, args.dry_run)
+        except errors as exc:
+            failed.append(f"{os.path.basename(root)}: {exc}")
             continue
+        completed.append(os.path.basename(root))
         if not args.quiet:
             print(f"{root}: 写入 {len(rep['written'])} 删除 {len(rep['removed'])} 未变 {rep['unchanged']}")
-    if block:
-        try:
-            changed = T.update_agents(block[0], block[1], args.dry_run, args.force)
-            if not args.quiet:
-                print(f"{block[0]}: {'已更新' if changed else '未变'}")
-        except OSError as e:
-            failed.append(f"{block[0]}: {e.strerror or e}")
+            if block and root == os.path.dirname(block[0]):
+                print(f"{block[0]}: {'已更新' if rep['agents'] else '未变'}")
     if failed:
-        raise Fatal("部分目标写入失败(固态未挂载或链接悬空?):\n  " + "\n  ".join(failed))
+        raise Fatal("部分目标写入失败，其他已通过目标 " + ("、".join(completed) or "无") + "\n  " + "\n  ".join(failed))
     if always_bytes(rules) > ALWAYS_BUDGET:
         print(f"警告: 常驻规则正文 {always_bytes(rules)} 字节 超过硬上限 {ALWAYS_BUDGET} 过长会稀释遵守率 check 与 doctor 会失败", file=sys.stderr)
     if not args.dry_run:
@@ -131,6 +131,7 @@ def cmd_check(args):
         problems += [f"{rel}: {m}" for rel, c in files.items() for m in T.validate(rel, c)]
     if block:
         problems += T.agents_drift(*block)
+        problems += audit.override_issues(args.home)
         for rel in T.render_codex(rules):
             if os.path.isfile(os.path.join(os.path.expanduser(args.home), ".agents", rel)):
                 problems.append(f"发现与 Codex 重名的技能 .agents/{rel}，请核对并归档重复来源")
@@ -144,6 +145,17 @@ def cmd_check(args):
         print(p)
     print("通过" if not problems else f"发现 {len(problems)} 个问题")
     return 1 if problems else 0
+
+
+def cmd_audit(args):
+    rules, _ = load(args)
+    result = cmd_check(args)
+    issues = audit.report(args, rules, resolve_source(args.source))
+    for problem in issues:
+        print("需核对", problem)
+    for text, ids in duplicate_lines(rules).items():
+        print("重复段落", " / ".join(ids))
+    return 1 if issues or result else 0
 
 
 def cmd_lint(args):
@@ -167,9 +179,16 @@ def cmd_list(args):
 
 
 def cmd_import(args):
+    add = args.cmd == "add"
+    preview = not args.apply if add else args.dry_run
     dest = import_file(resolve_source(args.source), args.file, args.kind, args.globs, args.id,
-                       args.description, args.when, args.dir, args.force)
-    print(f"已导入 {dest}\n下一步: rulehub sync")
+                       args.description, args.when, args.dir, args.force, preview=preview,
+                       manual=args.manual, strict=add, home=args.home)
+    print(("预检通过，未写入 " if preview else "已导入 ") + dest)
+    if preview and add:
+        print("已校验正文、清单、名称、预算和各端格式。确认后加 --apply 写入规则和登记项。")
+    elif not preview:
+        print("下一步: rulehub sync --dry-run，核对差异再同步并运行 rulehub audit。V4 入口需复核基线。")
     return 0
 
 
@@ -240,6 +259,10 @@ def cmd_task(args):
         raise Fatal("没有进行中的任务，先 rulehub task new")
     if task.load_state(current)["level"] == "跳过":
         raise Fatal("当前会话临时跳过流水线，没有阶段可推进，可直接创建普通任务")
+    if args.action in ("reopen", "escalate"):
+        nxt = task.reopen(current, args.stage, args.action == "escalate", args.reason)
+        print("已保留文档，下一阶段 " + nxt)
+        return 0
     if args.action in ("review", "advance") and not args.stage:
         raise Fatal(f"task {args.action} 需要阶段名: prd、api、tests、impl、final")
     if args.action == "review":
@@ -269,7 +292,7 @@ def cmd_history(args):
 
 def cmd_restore(args):
     if not args.yes:
-        raise Fatal("回滚会覆盖规则源里的 .mdc 文件(会先留保险快照) 确认请加 --yes")
+        raise Fatal("回滚会替换分册及快照内受管清单和说明，先留保险快照。确认请加 --yes")
     try:
         count, safety = history.restore(resolve_source(args.source), args.home, args.snapshot)
     except KeyError:
@@ -302,7 +325,7 @@ def cmd_enforcement(args):
     src = resolve_source(args.source)
     rules, _ = load(args)
     auto, manual, missing, gaps, stale = enforcers.report(rules, enforcers.load(src))
-    print(f"== 机器执行 {len(auto)} 条")
+    print(f"== 机器执行 {len(auto)} 条（登记项，非运行证明）")
     for rid, e in auto.items():
         print(f"  {rid}: " + "；".join(e["hooks"]) + (f"（其余靠自觉: {e['manual']}）" if e.get("manual") else ""))
     print(f"== 靠自觉 {len(manual)} 条（已登记原因）")
@@ -373,19 +396,24 @@ def cmd_package(args):
     return 0
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser(prog="rulehub")
-    p.add_argument("--source")
-    p.add_argument("--home", default="~")
-    p.add_argument("--target", action="append", choices=["claude", "codex", "cursor"])
-    p.add_argument("--project")
-    sub = p.add_subparsers(dest="cmd", required=True)
+def register_checks(sub):
+    reader = sub.add_parser("quality", help="只读检查指定 Python 和 Java 文件的函数长度")
+    reader.add_argument("files", nargs="+")
+    reader.set_defaults(fn=quality.command)
+    git_check = sub.add_parser("git-check", help="只读核对指定个人 GitHub 仓库和分支，联网读取远端")
+    git_check.add_argument("--repo", default=".")
+    git_check.add_argument("--personal", required=True, metavar="OWNER/REPO")
+    git_check.add_argument("--branch", required=True)
+    git_check.add_argument("--commit", required=True)
+    git_check.add_argument("--published", action="store_true")
+    git_check.set_defaults(fn=release.command)
     s = sub.add_parser("sync")
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--force", action="store_true")
     s.add_argument("--quiet", action="store_true")
     s.add_argument("--hook", action="store_true", help="失败时以 systemMessage 形式提示 退出码恒为 0")
     s.set_defaults(fn=cmd_sync)
+    sub.add_parser("audit", help="只读检查生成物、V4 入口、执行方式和已知缺口").set_defaults(fn=cmd_audit)
     sub.add_parser("check").set_defaults(fn=cmd_check)
     lt = sub.add_parser("lint")
     lt.add_argument("--dups", action="store_true")
@@ -402,8 +430,11 @@ def main(argv=None):
     rs.add_argument("--yes", action="store_true")
     rs.set_defaults(fn=cmd_restore)
     sub.add_parser("doctor").set_defaults(fn=cmd_doctor)
+
+
+def register_workflows(sub):
     tk = sub.add_parser("task")
-    tk.add_argument("action", choices=["new", "skip", "end-skip", "status", "review", "advance", "red", "green"])
+    tk.add_argument("action", choices=["new", "skip", "end-skip", "status", "review", "advance", "red", "green", "escalate", "reopen"])
     tk.add_argument("stage", nargs="?")
     tk.add_argument("--project", default=".")
     tk.add_argument("--session-id", help="仅当前会话跳过，默认读取 RULEHUB_SESSION_ID、CODEX_THREAD_ID 或 CLAUDE_CODE_SESSION_ID")
@@ -439,24 +470,45 @@ def main(argv=None):
     ld = sub.add_parser("launchd")
     ld.add_argument("action", choices=["print", "install", "uninstall"])
     ld.set_defaults(fn=cmd_launchd)
-    im = sub.add_parser("import")
-    im.add_argument("file")
-    im.add_argument("--kind", choices=["always", "scoped", "ondemand"])
-    im.add_argument("--globs")
-    im.add_argument("--id")
-    im.add_argument("--description")
-    im.add_argument("--when")
-    im.add_argument("--dir", default="06-导入")
-    im.add_argument("--force", action="store_true")
-    im.set_defaults(fn=cmd_import)
+    for name in ("add", "import"):
+        im = sub.add_parser(name, help="新增规则并登记；add 默认预览，import 兼容旧命令")
+        im.add_argument("file")
+        im.add_argument("--kind", choices=["always", "scoped", "ondemand"])
+        im.add_argument("--globs")
+        im.add_argument("--id")
+        im.add_argument("--description")
+        im.add_argument("--when")
+        im.add_argument("--manual", help="人工复核依据，不会自动创建或启用 Hook")
+        im.add_argument("--dir", default="06-导入")
+        if name == "add":
+            im.set_defaults(force=False)
+            mode = im.add_mutually_exclusive_group()
+            mode.add_argument("--apply", action="store_true")
+            mode.add_argument("--dry-run", action="store_true")
+        else:
+            im.add_argument("--force", action="store_true")
+            im.add_argument("--dry-run", action="store_true")
+        im.set_defaults(fn=cmd_import)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="rulehub")
+    p.add_argument("--version", action="version", version="rulehub " + __version__)
+    p.add_argument("--source")
+    p.add_argument("--home", default="~")
+    p.add_argument("--target", action="append", choices=["claude", "codex", "cursor"])
+    p.add_argument("--project")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    register_checks(sub)
+    register_workflows(sub)
     args = p.parse_args(argv)
     try:
         return args.fn(args)
-    except (Fatal, T.GuardError, ImportFailed, task.TaskError, experiment.ExperimentError, export.ExportError, package.PackageError) as e:
+    except (Fatal, managed.Conflict, OSError, ValueError, T.GuardError, ImportFailed, task.TaskError, experiment.ExperimentError, export.ExportError, package.PackageError) as e:
         if args.cmd == "sync" and not args.dry_run:
             status.record(args.home, False, str(e).splitlines()[0])
         if getattr(args, "hook", False):
-            print(json.dumps({"systemMessage": f"规则同步失败 已有规则保持不变: {e}"}, ensure_ascii=False))
+            print(json.dumps({"systemMessage": f"规则同步异常，请按目标核对: {e}"}, ensure_ascii=False))
             return 0
         print(f"错误: {e}", file=sys.stderr)
         return 2

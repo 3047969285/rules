@@ -1,28 +1,16 @@
 ---
-description: 【最高优先级】常驻执行总闸 优先级 冲突路由 写入前置 交付闸门 与人设/执行宪章分流
+description: 个人规则的冲突裁决、执行前置和交付检查，维护规则或遇到冲突时读取
 alwaysApply: false
 ---
 
-# 全规则强制遵守（用户级 · 最高优先级）
+# 个人规则冲突处理
 
-本文件对本账号所有项目所有对话生效。任何 agent / 子 agent / 代码审查 / 状态说明均须遵守。
+在上级指令、安全、法律、保密和授权边界内，优先遵从用户本轮明确要求和当前项目规范。禁止把长期偏好解释成新增权限。保留用户选定的模型与风格，始终遵守未成年人保护要求。
 
-## 优先级（冲突时按此顺序，不可颠倒）
-
-1. **安全与法律 / 保密**：不协助犯罪、不泄露密钥与用户内容（见 `security-confidentiality`）
-2. **未成年人保护**：零容忍
-3. **回复风格与中文交流**：`reply-style-core`；个性化亲密风格仅在用户明确要求时按 `reply-style-girlfriend-pro` 加载，且服从以上各级
-4. **中文交流**：见 `reply-style-core`（`chinese-only` 为兼容参考）
-5. **提问扩写**：`prompt-optimize.mdc`
-6. **自行裁决**：`competitive-collab.mdc`；选模型见 `cost-effective-models.mdc`
-7. **执行质量**：`craft-excellence.mdc` 与 `agent-exec-minimal` §0；零已知缺陷，与「先交粗稿」冲突时以 `craft-excellence` 为准；Java 另见 `java-09`、`reasoning-integrity`
-8. **代码事实优先**：`code-first-facts.mdc`
-9. **详细技术说明**：`solution-explanation-detail` —— **咨询/讲解/方案讨论**；用户要求「直接做」时对用户可见说明可缩短，编码听第 10/11 条
-10. **Java 开发规范**：`java-01`～`java-12`（`java-08` 方案确认；`java-10`/`java-11` 配置与产出物边界）
-11. **执行交付宪章**：`agent-exec-minimal` —— **直接交付**（写脚本/改工程/跑通任务）：冻结选型、最少代码、无测试/过程垃圾；与第 9 条按「咨询 vs 直接交付」分流；Java 按 `java-12-pipeline` 判级。复杂任务仍须先完成自行裁决
-12. **架构师独立判断**：`00-architect-stance`（技术方案场景）
-13. **其它用户规则** / `rule-manifest.json` 登记项
-14. **系统默认简洁**：只删重复空话；咨询场景不省实现细节
+- 领域流程优先使用该领域分册。Java 由 java-12-pipeline.mdc 判级，标准任务按 java-08-workflow.mdc 确认。通用执行规则补充文件和验证要求。
+- 咨询按 solution-explanation-detail.mdc，技术取舍按 00-architect-stance.mdc。直接执行按 agent-exec-minimal.mdc，质量和事实按 craft-excellence.mdc、code-first-facts.mdc。
+- 语言和风格由 reply-style-core.mdc 统一管理。个性化风格仅在明确要求时使用。内部整理按 prompt-optimize.mdc 和 competitive-collab.mdc，默认不展示。
+- 增删规则先查 rule-maintenance.mdc 与 00-rule-index.mdc，先合并已有要求，再考虑增加分册。若仍有会改变结果的冲突，说明受影响环节和可行解法。
 
 ## GATE-01 写入前
 
@@ -31,7 +19,7 @@ alwaysApply: false
 ## GATE-02 方案前置
 
 - **Java 标准变更**：先需求扩写与方案（见 `java-08`），用户未确认且未说「直接做」前不写业务代码
-- **直接交付脚本/Windows 自动化**（非 Java 方案流）：按 `agent-exec-minimal`，禁止选型长文
+- **直接交付脚本/Windows 自动化**（非 Java 方案流）：按 `agent-exec-minimal`，按需查 windows-automation，仅说明必要取舍
 - 用户明确说「做」「开始实现」「直接写」视为确认执行
 
 ## GATE-03 文件输入
@@ -40,7 +28,7 @@ alwaysApply: false
 
 ## GATE-04 规则冲突
 
-按上方优先级；专项规则只补充不覆盖安全、保密、产出物、验证、零已知缺陷硬闸。发现冲突先按高优先级处理。
+按上方优先级处理。专项规则只补充不覆盖安全、保密、产出物、验证、零已知缺陷硬闸。发现冲突先按高优先级处理。
 
 ## GATE-05 交付前
 
@@ -57,7 +45,7 @@ alwaysApply: false
 
 ## GATE-07 纠偏
 
-用户指出遗漏时先承认，定位规则；修复只能纠正、补齐或增强，不得擅自删功能/分支/字段；并重做受影响检查。
+用户指出遗漏时先核实，属实就说明并定位规则；修复只能纠正、补齐或增强，不得擅自删功能/分支/字段；并重做受影响检查。
 
 ## GATE-08 确定性约束
 
@@ -83,7 +71,7 @@ alwaysApply: false
 - [ ] 结论所依赖的代码和本次命令输出是否已经读过；未知是否标明，而不是用推测写满
 - [ ] Java 相关是否遵守 java-08～11
 - [ ] 提问是否已扩写；复杂任务是否已自行裁决并拆成细则，未开多模型审批
-- [ ] 禁止声称「找不到该规则」
+- [ ] 找不到规则时说明搜索范围、缺项与影响，不推测正文
 
 ## 严禁借口
 

@@ -5,13 +5,15 @@ import os
 import re
 import subprocess
 import time
+from pathlib import Path
+from . import files
+from .verification import MARKERS, project_root, suite, totals
 
 from .config import config, enabled, log_violation, reviewers
 from . import review_run
 from .review_run import ask_reviewer, extract_json
 
 DEFAULT_ROOT = "~/DevDocs"
-MARKERS = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle")
 STAGES = {"小": ["prd", "tests", "impl", "final"], "标准": ["prd", "api", "tests", "impl", "final"]}
 ARTIFACT = {"prd": "prd.md", "api": "api.md", "tests": "test-plan.md"}
 PRD_SECTIONS = {
@@ -46,15 +48,6 @@ def devdocs_root():
 
 def cache_dir():
     return os.environ.get("RULEHUB_CACHE") or os.path.expanduser("~/.cache/rulehub")
-
-
-def project_root(path):
-    d = os.path.dirname(os.path.abspath(path)) if not os.path.isdir(path) else os.path.abspath(path)
-    while d != os.path.dirname(d):
-        if any(os.path.exists(os.path.join(d, m)) for m in MARKERS):
-            return os.path.realpath(d)
-        d = os.path.dirname(d)
-    return None
 
 
 def root_available():
@@ -151,6 +144,8 @@ def validate_api(text):
     endpoints = sec.get("接口清单", "")
     if not re.fullmatch(r"不适用[，,:： ]+\s*\S.{1,}", endpoints):
         problems += [f"接口文档里没有出现「{w}」，接口要素不全" for w in API_WORDS if w not in endpoints]
+    if any(Path(e).is_absolute() or ".." in Path(e).parts for e in manifest(text)):
+        problems.append("文件清单需要完整的工程相对路径")
     if not manifest(text):
         problems.append("「新增与修改文件清单」里至少要有一个文件，用 - 开头逐行列出")
     return problems
@@ -261,30 +256,115 @@ def next_stage(state):
     return next((s for s in STAGES[state["level"]] if s not in state["stages"]), None)
 
 
+def source_digest(project):
+    """测试报告和构建产物不参与，捕获 Hook 之外的源码、测试和构建文件变化。"""
+    h = hashlib.sha256()
+    for root, dirs, names in os.walk(project):
+        dirs[:] = sorted(d for d in dirs if d not in {".git","target","build","node_modules",".gradle",".idea"})
+        for name in sorted(names):
+            if not (name.endswith((".java",".kt",".xml",".yml",".yaml",".properties",".sql",".gradle",".kts")) or name in MARKERS):
+                continue
+            p = Path(root)/name
+            if not p.is_symlink():
+                h.update(os.path.relpath(p, project).encode())
+                h.update(hashlib.sha256(p.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def check_previous(tpath, state):
+    for stage in state["stages"]:
+        if stage in ARTIFACT and state["reviews"].get(stage, {}).get("stamp") != stamp(tpath, state, stage):
+            raise TaskError(f"{ARTIFACT[stage]} 已变更，先执行 rulehub task reopen {stage} 并重新评审")
+
+
+def reopen(tpath, stage, escalate=False, reason=""):
+    state = load_state(tpath)
+    if escalate:
+        if state["level"] != "小" or not reason.strip():
+            raise TaskError("仅小型任务可升级到标准，须说明 --reason")
+        state.update(level="标准", reason=review_run.redact(reason))
+        stage = "prd"
+    order = STAGES[state["level"]]
+    if stage not in order or (not escalate and stage not in state["stages"]):
+        raise TaskError("只能重新打开已通过的阶段")
+    before, after = {}, {}
+    if escalate:
+        for key in ("prd", "api", "tests"):
+            path = Path(tpath)/ARTIFACT[key]
+            before[path] = files.read(path)
+            original = (before[path] or b"").decode()
+            template = TEMPLATES[key]("标准")
+            extra = "".join(f"\n## {name}\n{PLACEHOLDER}\n" for name in sections(template) if name not in sections(original))
+            after[path] = (original + extra if original else template).encode()
+    keep = order[:order.index(stage)]
+    state["stages"] = keep
+    state["reviews"] = {k: v for k, v in state["reviews"].items() if k in keep}
+    for key in ("red", "green"):
+        if key == "red" and "tests" in keep:
+            continue
+        path = Path(tpath)/(key + ".json")
+        before[path] = files.read(path)
+        after[path] = None
+    path = Path(tpath)/"state.json"
+    before[path] = files.read(path)
+    after[path] = json.dumps(state, ensure_ascii=False, indent=1).encode()
+    files.commit(before, after)
+    return stage
+
+
 def stamp(tpath, state, stage):
     if stage in ARTIFACT:
         return sha(read(os.path.join(tpath, ARTIFACT[stage])))
-    return str(state["last_source_write"])
+    return sha(str(state["last_source_write"]) + read(os.path.join(tpath,"green.json")))
 
 
 def record_run(tpath, kind, cmd, cwd):
+    state = load_state(tpath)
+    check_previous(tpath, state)
+    path = Path(tpath)/(kind + ".json")
+    full, target = suite(cmd, cwd)
+    current = source_digest(cwd)
+    token = time.time_ns()
+    pending = json.dumps({"time": token, "pending": True}).encode()
+    files.commit({path: files.read(path)}, {path: pending})
+    if kind == "green" and (not full or target != os.path.realpath(cwd)):
+        raise TaskError("绿阶段要求本工程的独立全套测试命令，不能跳过、过滤或切换工程")
+    if kind == "red" and target != os.path.realpath(cwd):
+        raise TaskError("红阶段需要当前工程的测试命令")
     try:
         r = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=900)
     except subprocess.TimeoutExpired:
-        raise TaskError("测试命令超过 900 秒")
-    out = review_run.redact(r.stdout + r.stderr)[-1500:]
+        raise TaskError("测试命令超过 900 秒，之前的记录已失效")
+    output = r.stdout + r.stderr
+    out = review_run.redact(output)[-1500:]
+    counts = totals(output)
     if kind == "red" and r.returncode == 0:
-        raise TaskError("红阶段要求测试先失败，但命令成功了：说明测试没有覆盖新行为，或实现已经存在。请先让测试因缺少实现而失败。")
-    if kind == "green" and r.returncode != 0:
+        raise TaskError("红阶段要求测试先失败，但命令成功了。")
+    if kind == "red" and (r.returncode in (126,127) or not re.search(
+            r"(?i)assertion|failures?:\s*[1-9]|tests? failed|compilation error|cannot find symbol|test.*failed", output)):
+        raise TaskError("未发现可复核的测试失败依据，检查命令和环境")
+    if kind == "green" and (r.returncode != 0 or counts.get("failed") or counts.get("passed", 1) <= 0
+                            or re.search(r"(?i)tests are skipped|no tests (?:were )?run|no tests found",output)):
         raise TaskError(f"绿阶段要求全套测试通过，命令退出码 {r.returncode}：\n" + out)
-    with open(os.path.join(tpath, kind + ".json"), "w", encoding="utf-8") as f:
-        json.dump({"cmd": review_run.redact(cmd), "exit": r.returncode, "tail": out, "time": time.time()}, f, ensure_ascii=False, indent=1)
+    if current != source_digest(cwd):
+        raise TaskError("测试过程中源码发生变化，请重新运行")
+    data = dict(cmd=review_run.redact(cmd), exit=r.returncode, tail=out, time=time.time(),
+                project=sha(os.path.realpath(cwd)), digest=current, full=full, totals=counts)
+    files.commit({path: pending}, {path: json.dumps(data, ensure_ascii=False, indent=1).encode()})
     return r.returncode, out
 
 
 def run_record(tpath, kind):
     try:
-        return json.loads(read(os.path.join(tpath, kind + ".json")))
+        data = json.loads(read(os.path.join(tpath, kind + ".json")))
+        if not isinstance(data, dict) or data.get("pending") or type(data.get("exit")) is not int:
+            return None
+        if kind == "green":
+            state = load_state(tpath)
+            if not data.get("full") or data.get("project") != sha(os.path.realpath(state["project"])) or (
+                    data.get("digest") != source_digest(state["project"])):
+                return None
+        return data
     except ValueError:
         return None
 
@@ -319,6 +399,7 @@ def stage_prompt(tpath, state, stage):
 
 def review(tpath, stage, *, allow_external=False, local=None, note=""):
     state = load_state(tpath)
+    check_previous(tpath, state)
     if stage != next_stage(state):
         raise TaskError(f"现在该评审的阶段是 {next_stage(state)}，不是 {stage}")
     problems = validate(state["level"], stage, tpath)
@@ -368,6 +449,7 @@ def advance(tpath, stage):
     state = load_state(tpath)
     if state["level"] == "跳过":
         raise TaskError("这是跳过流水线的任务，没有阶段可推进")
+    check_previous(tpath, state)
     if stage != next_stage(state):
         raise TaskError(f"下一阶段是 {next_stage(state)}，不能直接到 {stage}")
     problems = validate(state["level"], stage, tpath)
@@ -413,9 +495,10 @@ def is_source(path):
     return norm.endswith((".java", "mapper.xml")) or (norm.endswith(".xml") and "/mapper" in norm)
 
 
-def entry_matches(entry, path):
-    p = path.replace("\\", "/")
-    return p.endswith(entry.lstrip("./")) or os.path.basename(entry) == os.path.basename(p)
+def entry_matches(entry, path, project):
+    root = os.path.realpath(project)
+    candidate = os.path.realpath(os.path.join(root, entry))
+    return candidate.startswith(root + os.sep) and candidate == os.path.realpath(path)
 
 
 def tests_allowed(path, session_id=""):
@@ -473,6 +556,12 @@ def gate_decision(path, session_id="", *, standard=False, multiple=False, previe
     state = load_state(t)
     if state["level"] == "跳过":
         return None
+    if standard and state["level"] == "小":
+        return "deny", "风险已扩大，请确认方案并执行 rulehub task escalate --reason <原因>，按标准变更复核"
+    try:
+        check_previous(t, state)
+    except TaskError as error:
+        return "deny", str(error)
     if is_test_file(path):
         need = "prd" if state["level"] == "小" else "api"
         if need not in state["stages"]:
@@ -482,7 +571,7 @@ def gate_decision(path, session_id="", *, standard=False, multiple=False, previe
         return "deny", f"先写测试并留下红的记录、通过测试阶段评审，才能写实现。当前下一阶段是 {next_stage(state)}。任务 {t}"
     if state["level"] == "标准":
         entries = manifest(read(os.path.join(t, "api.md")))
-        if entries and not any(entry_matches(e, path) for e in entries):
+        if not any(entry_matches(e, path, proj) for e in entries):
             return "deny", f"{os.path.basename(path)} 不在接口文档的「新增与修改文件清单」里。先更新 api.md 并重新评审，或改用清单内的文件。任务 {t}"
     if preview:
         return None

@@ -6,7 +6,8 @@ import re
 import sys
 
 from _cfg import changes, enabled, in_scope, log_violation, new_text, trial
-from rulehub.task import tests_allowed
+from rulehub.quality import issues as length_issues
+from rulehub.task import tests_allowed, project_root
 
 PUNCT = re.compile(r"[，。、；：！？（）《》“”‘’,.;:!?()\[\]{}\"'`*\-]")
 INNER = re.compile(r"^\s{4,}(?:(?:public|private|protected|static|final|abstract)\s+)*(?:class|enum|interface|record)\s+\w+")
@@ -42,15 +43,6 @@ def rule_of(msg):
 def log_issues(hook, issues):
     for msg in issues[:10]:
         log_violation(hook, rule_of(msg), msg.split(": ", 1)[-1])
-
-
-def project_root(path):
-    d = os.path.dirname(os.path.abspath(path))
-    while d != os.path.dirname(d):
-        if os.path.exists(os.path.join(d, "pom.xml")):
-            return d
-        d = os.path.dirname(d)
-    return None
 
 
 def is_mapper_xml(path, text):
@@ -144,7 +136,7 @@ def post(path):
         text = f.read()
     lines = text.splitlines()
     if path.endswith(".java"):
-        issues = scan_java(lines)
+        issues = list(length_issues(".java", text)) + scan_java(lines)
     else:
         issues = scan_xml(lines) if "<mapper" in text else []
     if issues:

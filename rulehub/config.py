@@ -1,5 +1,6 @@
 """配置读取 钩子与命令行共用 文件 ~/.config/rulehub/config.json"""
 import json
+import hashlib
 import os
 import time
 
@@ -67,10 +68,12 @@ def violations_path():
 
 def log_violation(hook, rule, detail=""):
     """记录一次违规或拦截 detail 必须已脱敏"""
+    from hooks._secrets import redact
     try:
         path = violations_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        row = {"t": time.time(), "hook": hook, "rule": rule, "detail": detail[:200], "cwd": os.getcwd()}
+        row = {"t": time.time(), "hook": hook, "rule": rule, "detail": redact(detail.replace(os.getcwd(), "[项目]"))[:200],
+               "project_id": hashlib.sha256(os.path.realpath(os.getcwd()).encode()).hexdigest()[:16]}
         if trial(rule):
             row["trial"] = True
         with open(path, "a", encoding="utf-8") as f:

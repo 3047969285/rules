@@ -8,20 +8,11 @@ import sys
 
 from _cfg import enabled, in_scope, log_violation, trial
 
-MARKERS = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
+from rulehub.verification import project_root
 SOURCE = re.compile(r"\.java$|mapper\.xml$|/mappers?/.*\.xml$", re.I)
 PATCH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.M)
 BUILD = re.compile(r"(?:mvnw?|gradlew?)(?:\.cmd|\.bat)?$")
 GOALS = {"compile", "test", "package", "verify", "install", "build", "compileJava", "classes"}
-
-
-def project(path):
-    root = os.path.realpath(path)
-    while root != os.path.dirname(root):
-        if any(os.path.isfile(os.path.join(root, marker)) for marker in MARKERS):
-            return root
-        root = os.path.dirname(root)
-    return None
 
 
 def build_project(command, cwd):
@@ -61,7 +52,7 @@ def build_project(command, cwd):
             cwd = os.path.join(cwd, os.path.expanduser(target))
         elif arg in GOALS:
             goal = True
-    return project(cwd) if goal else None
+    return project_root(cwd) if goal else None
 
 
 def obj(value):
@@ -94,9 +85,58 @@ def outcome(block):
     return None
 
 
+class BuildEvidence:
+    """隔离不同轮次的构建、写入和异步命令结果。"""
+
+    def __init__(self):
+        self.events = {}
+        self.results = {}
+        self.sessions = {}
+        self.polls = {}
+
+    def record(self, block, entry, cwd, uid):
+        """将两种客户端的工具调用归一到编译、改动和异步轮询事件。"""
+        kind, name = block.get("type"), block.get("name")
+        if kind in ("exec_command_end", "patch_apply_end"):
+            inp = block
+            name = "apply_patch" if kind == "patch_apply_end" else "exec_command"
+        elif kind in ("tool_use", "function_call", "custom_tool_call"):
+            inp = obj(block.get("arguments", block.get("input")))
+        else:
+            return
+        base = inp.get("workdir") or inp.get("cwd") or entry.get("cwd") or cwd
+        if not isinstance(base, str) or "\x00" in base:
+            return
+        base = os.path.join(cwd, base)
+        key = uid or object()
+        if kind in ("exec_command_end", "patch_apply_end"):
+            self.results[key] = outcome(block)
+        if name == "write_stdin" and str(inp.get("session_id")) in self.sessions:
+            self.polls[uid] = self.sessions[str(inp["session_id"])]
+        elif name in ("Bash", "exec_command", "shell", "shell_command"):
+            root = build_project(inp.get("command", inp.get("cmd")), base)
+            if root:
+                self.events[key] = ("build", {root})
+        elif name in ("Edit", "Write", "MultiEdit", "apply_patch"):
+            if kind == "patch_apply_end":
+                paths = obj(inp.get("changes")).keys()
+            elif name == "apply_patch":
+                paths = PATCH.findall(str(block.get("input") or inp.get("patch", "")))
+            else:
+                paths = [inp.get("file_path")]
+            roots = set()
+            for path in paths:
+                if isinstance(path, str) and "\x00" not in path and SOURCE.search("/" + path.replace("\\", "/")):
+                    full = os.path.join(base, path)
+                    if in_scope(full) and (root := project_root(full)):
+                        roots.add(root)
+            if roots:
+                self.events[key] = ("patch" if name == "apply_patch" else "edit", roots)
+
+
 def pending(lines, cwd):
     # 保留调用顺序而非结果到达顺序。晚返回的早期构建不能证明后续改动有效。
-    events, results, sessions, polls = {}, {}, {}, {}
+    turn = BuildEvidence()
     for line in lines:
         entry = obj(line)
         payload = obj(entry.get("payload"))
@@ -109,70 +149,36 @@ def pending(lines, cwd):
                 or (entry.get("type") == "user" and (blocks or isinstance(content, str) and content.strip())
                     and not entry.get("isMeta") and not entry.get("isSynthetic")
                     and not any(obj(b).get("type") == "tool_result" for b in blocks))):
-            events, results, sessions, polls = {}, {}, {}, {}
+            turn = BuildEvidence()
         if entry.get("type") in ("event_msg", "response_item"):
             blocks = [payload]
         for block in blocks:
             if not isinstance(block, dict):
                 continue
-            kind, name = block.get("type"), block.get("name")
+            kind = block.get("type")
             uid = block.get("call_id") or block.get("id") or block.get("tool_use_id")
             if uid is not None and not isinstance(uid, (str, int)):
                 continue
             if kind in ("tool_result", "function_call_output", "custom_tool_call_output"):
-                ref = polls.get(uid, uid)
-                if ref not in events:
+                ref = turn.polls.get(uid, uid)
+                if ref not in turn.events:
                     continue
                 output = block.get("output", "")
                 running = re.search(r"^Process running with session ID (\d+)", str(output)[:512].split("Output:", 1)[0], re.M)
                 if running:
-                    sessions[running[1]] = ref
-                elif ref not in results or results[ref] is None:
-                    results[ref] = outcome(block)
+                    turn.sessions[running[1]] = ref
+                elif ref not in turn.results or turn.results[ref] is None:
+                    turn.results[ref] = outcome(block)
                 continue
-            if kind in ("exec_command_end", "patch_apply_end"):
-                inp = block
-                name = "apply_patch" if kind == "patch_apply_end" else "exec_command"
-            elif kind in ("tool_use", "function_call", "custom_tool_call"):
-                inp = obj(block.get("arguments", block.get("input")))
-            else:
-                continue
-            base = inp.get("workdir") or inp.get("cwd") or entry.get("cwd") or cwd
-            if not isinstance(base, str) or "\x00" in base:
-                continue
-            base = os.path.join(cwd, base)
-            key = uid or object()
-            if kind in ("exec_command_end", "patch_apply_end"):
-                results[key] = outcome(block)
-            if name == "write_stdin" and str(inp.get("session_id")) in sessions:
-                polls[uid] = sessions[str(inp["session_id"])]
-            elif name in ("Bash", "exec_command", "shell", "shell_command"):
-                root = build_project(inp.get("command", inp.get("cmd")), base)
-                if root:
-                    events[key] = ("build", {root})
-            elif name in ("Edit", "Write", "MultiEdit", "apply_patch"):
-                if kind == "patch_apply_end":
-                    paths = obj(inp.get("changes")).keys()
-                elif name == "apply_patch":
-                    paths = PATCH.findall(str(block.get("input") or inp.get("patch", "")))
-                else:
-                    paths = [inp.get("file_path")]
-                roots = set()
-                for path in paths:
-                    if isinstance(path, str) and "\x00" not in path and SOURCE.search("/" + path.replace("\\", "/")):
-                        full = os.path.join(base, path)
-                        if in_scope(full) and (root := project(os.path.dirname(full))):
-                            roots.add(root)
-                if roots:
-                    events[key] = ("patch" if name == "apply_patch" else "edit", roots)
+            turn.record(block, entry, cwd, uid)
     required = {}
-    for uid, (operation, roots) in events.items():
+    for uid, (operation, roots) in turn.events.items():
         for root in roots:
-            if ((operation == "edit" and results.get(uid) is not False)
-                    or (operation == "patch" and results.get(uid) is True)):
+            if ((operation == "edit" and turn.results.get(uid) is not False)
+                    or (operation == "patch" and turn.results.get(uid) is True)):
                 required[root] = True
             elif operation == "build" and root in required:
-                required[root] = results.get(uid) is not True
+                required[root] = turn.results.get(uid) is not True
     return any(required.values())
 
 

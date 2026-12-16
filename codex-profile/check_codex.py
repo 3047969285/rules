@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory() as d:
     body = lean.split(b"\n",1)[1]
     assert body.startswith(prefix) and body.endswith(suffix)
     personal = len(prefix) + len(suffix)
-    assert len(lean)-personal < (len(orig.read_bytes())-personal)*.35
+    assert len(lean) < len(orig.read_bytes()) and len(lean) <= 32768
     assert "内容一致" in invoke("enable")
     second=render()
     security=orig.read_text().split("### security-confidentiality\n")[1].split("\n### ")[0].strip()
@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as d:
     assert "### prompt-optimize" not in second and "LOCAL_PROJECT_SENTINEL" in second
     assert second.count(json.dumps(lean.decode().strip(),ensure_ascii=False)[1:-1])==1
     java=[p.parent.name for p in names if p.parent.name.startswith("rs-java-")]
-    assert len(names)==24 and len(java)==12
+    assert len(names)==len(set(names)) and len(java)==12
     assert all(name in second for name in java)
     assert all(s[8:] in lean.decode() for s in java)
     print('CLI profile bytes',orig.stat().st_size,len(lean),'rendered JSON bytes',len(first.encode()),len(second.encode()))

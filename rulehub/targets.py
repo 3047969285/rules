@@ -4,6 +4,8 @@ import json
 import os
 import re
 
+from . import files
+
 PREFIX = "rs-"
 BANNER = "<!-- rulehub:generated 请改规则源 勿手改 -->"
 BEGIN, END = "<!-- rulehub:begin -->", "<!-- rulehub:end -->"
@@ -128,14 +130,6 @@ def read(path):
         return None
 
 
-def atomic_write(path, content):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".rulehub-tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(content)
-    os.replace(tmp, path)
-
-
 def legacy_owned(root):
     """旧脚本生成的 rs- 文件 带有生成标记才算自己的"""
     found = set()
@@ -153,34 +147,64 @@ def legacy_owned(root):
     return found
 
 
-def apply(root, files, dry=False, force=False):
-    problems = [f"{rel}: {p}" for rel, c in files.items() for p in validate(rel, c)]
+def prepare(root, rendered, force=False, block=None):
+    """预检同一客户端的受管文件和入口，保留用户的手动修改。"""
+    if os.path.islink(root) and not os.path.exists(root):
+        raise GuardError("目标目录链接不可用")
+    problems = [f"{rel}: {p}" for rel, c in rendered.items() for p in validate(rel, c)]
     if problems:
         raise GuardError("生成物结构校验失败\n  " + "\n  ".join(problems))
-    mpath = os.path.join(root, MANIFEST)
-    old = json.loads(read(mpath) or "{}")
-    if old and len(files) < len(old) * 0.5 and not force:
-        raise GuardError(f"生成文件数 {len(files)} 不到上次 {len(old)} 的一半 疑似规则源异常 加 --force 才继续")
-    report = {"written": [], "removed": [], "unchanged": 0}
-    for rel, content in files.items():
-        if read(os.path.join(root, rel)) == content:
-            report["unchanged"] += 1
+    mpath = files.child(root, MANIFEST)
+    before = {mpath: files.read(mpath)}
+    old = json.loads(before[mpath] or b"{}")
+    if not isinstance(old, dict) or not all(isinstance(k, str) and isinstance(v, str) and
+            re.fullmatch("[0-9a-f]{64}", v) for k, v in old.items()):
+        raise GuardError("受管清单格式异常，已保留现场")
+    if old and len(rendered) < len(old) * 0.5 and not force:
+        raise GuardError(f"生成文件数 {len(rendered)} 不到上次 {len(old)} 的一半 疑似规则源异常 加 --force 才继续")
+    report = {"written": [], "removed": [], "unchanged": 0, "agents": False}
+    updates = {}
+    for rel in sorted(rendered.keys() | old.keys() | legacy_owned(root)):
+        path = files.child(root, rel)
+        before[path] = raw = files.read(path)
+        new = rendered[rel].encode() if rel in rendered else None
+        if new == raw:
+            report["unchanged"] += int(new is not None)
             continue
-        report["written"].append(rel)
-        if not dry:
-            atomic_write(os.path.join(root, rel), content)
-    for rel in sorted((set(old) | legacy_owned(root)) - set(files)):
-        path = os.path.join(root, rel)
-        if os.path.exists(path):
-            report["removed"].append(rel)
-            if not dry:
-                os.remove(path)
-                parent = os.path.dirname(path)
-                if os.path.basename(parent).startswith(PREFIX) and not os.listdir(parent):
-                    os.rmdir(parent)
+        if raw is not None:
+            if rel in old:
+                if hashlib.sha256(raw).hexdigest() != old[rel] and not force:
+                    raise GuardError(f"{rel} 已手动修改，先合并到规则源")
+            elif not (new is None and LEGACY_MARK.encode() in raw[:800]):
+                raise GuardError(f"{rel} 无已核验的历史记录，保留原文件")
+        updates[path] = new
+        report["removed" if new is None else "written"].append(rel)
+    if block:
+        path = files.child(root, "AGENTS.md")
+        before[path] = files.read(path)
+        current = (before[path] or b"").decode()
+        updates[path] = agents_text(current, block, force).encode()
+        report["agents"] = updates[path] != before[path]
+    units = {rel: sha(c) for rel, c in rendered.items()}
+    updates[mpath] = (json.dumps(units, ensure_ascii=False, indent=1) + "\n").encode()
+    return report, before, updates
+
+
+def publish(plan, dry=False):
+    report, before, updates = plan
     if not dry:
-        atomic_write(mpath, json.dumps({rel: sha(c) for rel, c in files.items()}, ensure_ascii=False, indent=1) + "\n")
+        files.commit(before, updates)
+        for path, raw in updates.items():
+            if raw is None and path.parent.name.startswith(PREFIX):
+                try:
+                    path.parent.rmdir()
+                except OSError:
+                    pass
     return report
+
+
+def apply(root, files, dry=False, force=False):
+    return publish(prepare(root, files, force), dry)
 
 
 def drift(root, files):
@@ -195,9 +219,9 @@ def drift(root, files):
     return out
 
 
-def update_agents(path, block, dry=False, force=False):
-    cur = read(path) or ""
-    if cur.count(BEGIN) != cur.count(END) or cur.count(BEGIN) > 1:
+def agents_text(cur, block, force=False):
+    path = "AGENTS.md"
+    if cur.count(BEGIN) != cur.count(END) or cur.count(BEGIN) > 1 or (BEGIN in cur and cur.index(BEGIN) >= cur.index(END)):
         raise GuardError(f"{path} 的 rulehub 区块标记不成对或重复")
     new_block = f"{BEGIN}\n{block}\n{END}"
     if BEGIN in cur:
@@ -207,12 +231,10 @@ def update_agents(path, block, dry=False, force=False):
     size = len(new.encode("utf-8"))
     if size > AGENTS_LIMIT and not force:
         raise GuardError(f"{path} 将达 {size} 字节 超过 Codex 默认上限 {AGENTS_LIMIT} 会被静默截断")
-    if new != cur and not dry:
-        atomic_write(path, new)
-    return new != cur
+    return new
 
 
 def agents_drift(path, block):
     cur = read(path) or ""
     expected = f"{BEGIN}\n{block}\n{END}"
-    return [] if expected in cur else [f"{path}: 受管区块缺失或与规则源不一致"]
+    return [] if cur.count(BEGIN) == cur.count(END) == 1 and expected in cur else [f"{path}: 受管区块缺失或与规则源不一致"]

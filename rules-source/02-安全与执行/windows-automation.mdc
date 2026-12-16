@@ -1,0 +1,71 @@
+---
+description: Windows PowerShell 脚本、编码与启动规范
+alwaysApply: false
+when: 仅 Windows 独立脚本和计划任务开发时使用
+---
+
+# Windows 自动化
+
+## 平台与工具
+
+现有项目技术栈优先。下表适用于 Windows 独立自动化。
+
+| 场景 | 固定选择 |
+|---|---|
+| 项目已有命令/脚本/入口能完成 | 只调用现有入口，禁止平行新建 |
+| 改现有工程 | 只改最少必要已有文件；语言/框架跟随仓库 |
+| Windows 短命令一次性能完成 | 直接 Shell，**零新文件** |
+| Windows 需可复用脚本 | **仅 1 个** `.ps1`（Windows PowerShell **5.1** 子集） |
+| 用户明确要求双击入口 | 才允许再加 **1 个** `.bat` 启动器 |
+| Python / Node / VBS / bash / .NET | 禁止默认；除非用户点名，或仓库已绑定该栈 |
+
+Windows `.ps1` 启动固定（禁止改花样）：
+
+```text
+powershell.exe -NoProfile -File "<绝对路径>\xxx.ps1"
+```
+
+需要静默窗口时加 `-WindowStyle Hidden`，**不要**为此改用 VBS。
+
+只确认无法核实且会影响结果的问题。
+
+## 验证与排错
+
+1. 写前核对路径/命令/API 在真实环境或仓库中存在，禁止臆造。
+2. 路径：`Join-Path`、`Set-Location -LiteralPath`、`Test-Path -LiteralPath`、`$PSScriptRoot`；优先绝对路径。
+3. `$ErrorActionPreference = 'Stop'`；调用原生 exe 后检查 `$LASTEXITCODE`；非 0 视为失败，必须修。
+4. 自动化必须 `-NoProfile`；用 `-File` 传参，避免把大段逻辑塞进 `-Command`。
+5. 涉及覆盖、迁移、自动发布时先用隔离输入验证，完成后清理本次临时文件。
+6. **未按需求验证通过前，不得声称完成**；有已知 bug 一律不算完成。
+7. 编译/运行/脚本执行出现的错误输出必须处理到消失或证明与任务无关且不影响验收。
+
+## `.ps1` 最小骨架（需要落盘时）
+
+```powershell
+#Requires -Version 5.1
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory = $true)]
+  [string]$InputPath
+)
+$ErrorActionPreference = 'Stop'
+Set-Location -LiteralPath $PSScriptRoot
+if (-not (Test-Path -LiteralPath $InputPath)) { Write-Error "Input not found: $InputPath"; exit 1 }
+try {
+  # 业务逻辑（尽量短）
+  exit 0
+} catch {
+  Write-Error $_
+  exit 1
+}
+```
+
+`.bat` 启动器（仅用户明确要求时）：
+
+```bat
+@echo off
+setlocal
+cd /d "%~dp0"
+powershell.exe -NoProfile -File "%~dp0task.ps1" %*
+exit /b %ERRORLEVEL%
+```

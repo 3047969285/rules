@@ -13,17 +13,18 @@ OUT = HOME/"AGENTS.override.md"
 START, END = "<!-- rulehub:begin -->", "<!-- rulehub:end -->"
 
 
-def build(data):
+def build(data, reviewed=None, baseline=None):
     text = data.decode("utf-8")
     if text.count(START) != 1 or text.count(END) != 1 or text.index(START) >= text.index(END):
         raise ValueError("原始入口标记不完整，未改动")
     a,b = text.index(START), text.index(END)+len(END)
     block = text[a:b]
-    if digest(block.encode()) != (HERE/"reviewed.sha256").read_text().strip():
+    if digest(block.encode()) != (reviewed or (HERE/"reviewed.sha256").read_text().strip()):
         raise ValueError("原始规则已变化，请先恢复原版并重新核对，避免遗漏新约束")
     names = re.findall(r"^- (rs-[a-z0-9-]+)：", block, re.M)
     template = "\n\n".join((HERE/file).read_text().strip() for file in ("core.md","java.md")) + "\n\n{{SECURITY}}"
-    baseline = json.loads((HERE/"rules-baseline.json").read_bytes())
+    if baseline is None:
+        baseline = json.loads((HERE/"rules-baseline.json").read_bytes())
     if (not isinstance(baseline, dict) or len(names) != len(baseline) or set(names) != set(baseline)
             or sum(n.startswith("rs-java-") for n in names) != 12):
         raise ValueError("原始规则目录与审核清单不一致")
@@ -33,7 +34,22 @@ def build(data):
             raise ValueError("分册缺失或与审核版本不一致，请用同版 rule-hub 同步后再试 "+name)
         if name.startswith("rs-java-") and name[8:] not in template:
             raise ValueError("缺少 Java 路由 "+name)
-    security = block.split("### security-confidentiality\n",1)[1].split("\n### ",1)[0].strip()
+    headers = list(re.finditer(r"^### ([a-z0-9-]+|按需技能)$", block, re.M))
+    sections = {a[1]: block[a.end():b.start()].strip() for a,b in zip(headers,headers[1:])}
+    security = sections.get("security-confidentiality","")
+    core = {"00-core-digest","competitive-collab","prompt-optimize","reply-style-core",
+            "craft-excellence","code-first-facts","security-confidentiality"}
+    if not core.issubset(sections):
+        raise ValueError("核心分册缺失，停止部署")
+    quality = sections["craft-excellence"]
+    code = re.search(r"(?ms)^## 代码规范\n.+?(?=^## |\Z)", quality)
+    if not code:
+        raise ValueError("未找到通用代码规范，停止部署")
+    template += "\n\n" + code.group().strip()
+    # 新增常驻分册保留原文，不能在精简入口里消失。
+    for key, content in sections.items():
+        if key not in core:
+            template += "\n\n### " + key + "\n" + content
     if template.count("{{SECURITY}}")!=1 or not security:
         raise ValueError("未找到完整的安全规则")
     if "产品需求说明书" not in text[:a] + text[b:]:
@@ -64,10 +80,76 @@ def current_release():
     return router_files(HOME, script)
 
 
+def review(accept=""):
+    """预览候选摘要。只在复核后提供同一摘要时更新基线，不批准 Hook。"""
+    base = BASE.read_bytes()
+    text = base.decode()
+    if text.count(START) != 1 or text.count(END) != 1 or text.index(END) < text.index(START):
+        raise ValueError("受管区标记损坏")
+    block = text[text.index(START):text.index(END)+len(END)]
+    names = re.findall(r"^- (rs-[a-z0-9-]+)：", block, re.M)
+    skills = {p.parent.name: read(p) for p in (HOME/"skills").glob("rs-*/SKILL.md")}
+    if set(names) != skills.keys() or len(names) != len(skills):
+        raise ValueError("技能清单与已安装分册不一致")
+    baseline = {k: digest(v) for k, v in sorted(skills.items())}
+    reviewed = digest(block.encode())
+    result = build(base, reviewed, baseline)
+    desired = {HERE/"reviewed.sha256": reviewed.encode(),
+               HERE/"rules-baseline.json": (json.dumps(baseline,indent=2,ensure_ascii=False)+"\n").encode()}
+    before = {p: read(p) for p in desired}
+    before[BASE] = base
+    before.update({HOME/"skills"/k/"SKILL.md":v for k,v in skills.items()})
+    token = digest(result + b"".join(desired.values()))
+    from health import rule_changes
+    print("候选分册",len(skills),"入口字节数",len(result))
+    print(*rule_changes(HOME),sep="\n")
+    if not accept:
+        print("复核来源与模板后使用 review --accept", token)
+        return
+    if accept != token:
+        raise ValueError("候选摘要已变化，未修改")
+    apply(HERE,before,desired)
+    print("审核基线已更新，尚未部署")
+
+
+def install(action, old, before, result):
+    if action=="enable" and old and old.startswith(b"<!-- codex-profile-v3 "):
+        raise ValueError("从 V3 升级需同时更新路由，请用 deploy")
+    desired={OUT:result}
+    if action=="deploy":
+        existing=active_router(HOME)
+        new=current_release()
+        before.update(existing)
+        for path in new:
+            if path not in before:
+                if os.path.lexists(path):
+                    raise ValueError("目标已存在，未覆盖 "+str(path))
+                before[path]=None
+        desired.update(new)
+        desired.update({p:None for p in existing if p not in new})
+    if all(before[p]==v for p,v in desired.items()):
+        print("入口文件已安装，内容一致")
+        if action=="deploy":
+            print("文件已就绪，请在 Codex 设置的 Hooks 中确认新路由已受信任且未重复。")
+        return
+    if build(BASE.read_bytes())!=result:
+        raise ValueError("规则已变化，请重试")
+    apply(HOME,before,desired)
+    print("Codex 入口写入并校验成功，请新开会话。")
+    if action=="deploy":
+        print("在 Codex 设置的 Hooks 中审查 Local Codex routing v4。保持 rule-hub 的 UserPromptSubmit 停用，其余检查保持不变。")
+
+
 def run(action):
     base=BASE.read_bytes()
     if not base.strip():
         raise ValueError("原始入口为空，已停止")
+    if action=="check":
+        if current() != build(base):
+            raise ValueError("当前入口与已核验的源或模板不一致")
+        if active_router(HOME) != current_release():
+            raise ValueError("当前路由与发行版不一致")
+        return
     if action=="preview":
         result=build(base)
         (HERE/"精简版预览.md").write_bytes(result)
@@ -110,35 +192,19 @@ def run(action):
             from health import diagnose
             print(diagnose(HOME,router[HOME/"hooks.json"]))
         return
-    if action=="enable" and old and old.startswith(b"<!-- codex-profile-v3 "):
-        raise ValueError("从 V3 升级需同时更新路由，请用 deploy")
-    desired={OUT:result}
-    if action=="deploy":
-        existing=active_router(HOME)
-        new=current_release()
-        before.update(existing)
-        for path in new:
-            if path not in before:
-                if os.path.lexists(path):
-                    raise ValueError("目标已存在，未覆盖 "+str(path))
-                before[path]=None
-        desired.update(new)
-        desired.update({p:None for p in existing if p not in new})
-    if all(before[p]==v for p,v in desired.items()):
-        print("入口文件已安装，内容一致")
-        if action=="deploy":
-            print("文件已就绪，请在 Codex 设置的 Hooks 中确认新路由已受信任且未重复。")
-        return
-    if build(BASE.read_bytes())!=result:
-        raise ValueError("规则已变化，请重试")
-    apply(HOME,before,desired)
-    print("Codex 入口写入并校验成功，请新开会话。")
-    if action=="deploy":
-        print("在 Codex 设置的 Hooks 中审查 Local Codex routing v4。保持 rule-hub 的 UserPromptSubmit 停用，其余检查保持不变。")
+    install(action, old, before, result)
 
 
 if __name__=="__main__":
     try:
+        if sys.argv[1:2] == ["review"]:
+            if len(sys.argv)==2:
+                review()
+            elif len(sys.argv)==4 and sys.argv[2]=="--accept":
+                locked(HERE,lambda:review(sys.argv[3]))
+            else:
+                raise ValueError("用法 review [--accept 候选摘要]")
+            sys.exit(0)
         action=sys.argv[1] if len(sys.argv)==2 else ""
         if action in ("enable","deploy","restore"):
             locked(HOME,lambda:run(action))

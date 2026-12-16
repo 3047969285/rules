@@ -19,7 +19,11 @@ def high_risk(path, inp):
     text = "\n".join([new_text(inp), *old])
     if path.endswith(".java"):
         return bool(API.search(text))
-    return path.endswith(".xml") and bool(SQL.search(re.sub(r"<!--.*?-->", "", text, flags=re.S)))
+    if not path.endswith(".xml") or not is_source(path):
+        return False
+    delta = re.sub(r"<!--.*?-->", "", text, flags=re.S).strip()
+    # Mapper 局部补丁可能只改一列或一个谓词。空行和纯注释仍按原级别处理。
+    return bool(delta and (SQL.search(delta) or re.search(r"[a-zA-Z0-9_$#]", delta)))
 
 
 def main():

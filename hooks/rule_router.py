@@ -14,7 +14,7 @@ ROUTES = [
     (r"交付|提交|发布|上线|验收|做完|完成了吗|review|审查", "rs-quality-gate-advisor", "实际交付前质量闸门"),
     (r"爸爸|老公|宝贝|撒娇|调情|亲密|骚|涩|女朋友", "rs-reply-style-girlfriend-pro", "用户用亲密口吻"),
     (r"爸爸|老公|宝贝|撒娇|调情|亲密|骚|涩", "rs-01-allow-explicit-intimacy", "成人亲密表达边界"),
-    (r"规则体系|规则索引|规则维护|\.mdc|rule-manifest|force-all", "rs-00-rule-index 和 rs-00-force-all-rules", "规则维护或路由不清"),
+    (r"规则体系|规则索引|规则维护|(?:添加|新增|加|更新|合并).{0,8}规则|\.mdc|rule-manifest|force-all", "rs-00-rule-index 和 rs-rule-maintenance", "规则维护或路由不清"),
     (r"(?s)(?=.*(?:" + JAVA + r"))(?=.*(?:写|改|实现|开发|新增|添加|修复|重构|做个|加个|需求|功能)).*", "rule-hub:backend-flow", "Java 后端开发：先判难度，再按需求、接口、测试、实现、终审推进，文档存固态 DevDocs"),
     (r"(模板|template).{0,10}(docx|xlsx?|文档)|(docx|xlsx?).{0,10}(模板|template)", "项目模板规则", "核对当前项目的模板规则和原文件，仅在缺失必要材料时说明影响"),
 ]

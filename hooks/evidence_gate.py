@@ -7,6 +7,7 @@ import sys
 
 from _cfg import changes, enabled, log_violation, reviewers, trial
 from rulehub.experiment import VERDICT_HINT
+from rulehub.verification import project_root, suite
 from _secrets import redact
 from stop_gate import obj, outcome
 from rulehub.review_run import ask_reviewer, extract_json
@@ -17,7 +18,7 @@ NEGATION = re.compile(r"[未没不无]")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 CODE_EXT = (".py", ".java", ".js", ".ts", ".tsx", ".jsx", ".json", ".toml", ".yml", ".yaml", ".xml", ".sh", ".mdc",
             ".html", ".css", ".swift", ".kt", ".go", ".rs", ".c", ".cpp", ".h", ".sql", ".gradle")
-TEST_CMD = re.compile(r"unittest|pytest|py\.test|\bmvnw?\b.*\b(?:test|verify|install|package)\b|\bgradlew?\b.*\btest\b|"
+TEST_CMD = re.compile(r"unittest|pytest|py\.test|\bmvnw?\b.*\b(?:test|verify|install|package)\b|\bgradlew?\b.*\b(?:test|check|build)\b|"
                       r"\bnpm (?:run )?test|\byarn test|\bpnpm test|go test|cargo test|swift test|xcodebuild.*\btest\b")
 KEY_LINE = re.compile(r"Ran \d+ tests?|^OK\b|FAILED|passed|failed|Error|Traceback|✔|✘|错误|失败")
 SYNTHETIC = ("Stop hook feedback", "<system-reminder>", "[Request interrupted")
@@ -61,7 +62,7 @@ def codex_turn(payloads, cwd, last):
             elif name == "write_stdin" and str(args.get("session_id")) in sessions:
                 polls[uid] = sessions[str(args["session_id"])]
             elif name in ("exec_command", "shell_command"):
-                uses.append({"name":"Bash", "id":uid, "input":{"command":args.get("cmd", args.get("command", ""))}})
+                uses.append({"name":"Bash", "id":uid, "input":{"command":args.get("cmd", args.get("command", "")), "workdir":args.get("workdir") or cwd}})
             else:
                 uses.append({"name":name, "id":uid})
         elif kind in ("function_call_output", "custom_tool_call_output") and isinstance(uid, str):
@@ -124,17 +125,6 @@ def code_edits(uses):
             if u.get("name") in EDIT_TOOLS and str((u.get("input") or {}).get("file_path", "")).endswith(CODE_EXT)]
 
 
-def project_has_tests(path):
-    d, home = os.path.dirname(os.path.abspath(path)), os.path.expanduser("~")
-    for _ in range(8):
-        if d in (home, os.path.dirname(d)):
-            return False
-        if any(os.path.isdir(os.path.join(d, t)) for t in ("tests", "test", "__tests__")):
-            return True
-        d = os.path.dirname(d)
-    return False
-
-
 def find_claim(text):
     """第一个肯定的完成或验证声称 前两个字里带 未 没 不 无 的当作否定 不算"""
     return next((m for m in CLAIM.finditer(text) if not NEGATION.search(text[max(0, m.start() - 2):m.start()])), None)
@@ -159,8 +149,29 @@ def evidence_problem(uses, final, succeeded):
     if checks and checks[-1].get("id") not in succeeded:
         return "craft-excellence", "最后一次测试缺少对应的成功结果，请核对退出状态并如实说明。"
     java = path.endswith((".java", "Mapper.xml")) and not re.search(r"测试.*通过|全过|全部通过", final)
-    if not checks and not java and project_has_tests(path):
+    if not checks and not java and project_root(path, tests=True):
         return "craft-excellence", f"{os.path.basename(path)} 所在项目有测试，但最后一次修改之后没有运行测试命令。仓库已有测试必须跑全套，请先运行再声称「{claim.group(0)}」。"
+    if checks and not java:
+        relevant = {}
+        for index, edit in edits:
+            location = edit["input"]["file_path"]
+            if root := project_root(location, tests=True):
+                relevant[root] = index
+        for root, index in relevant.items():
+            found = False
+            for call in uses[index+1:]:
+                if call.get("name") != "Bash":
+                    continue
+                params = call.get("input") or {}
+                command = params.get("command", "")
+                if not TEST_CMD.search(str(command)):
+                    continue
+                cwd = params.get("workdir")
+                whole, directory = suite(command, cwd)
+                if directory == root or (directory is None and not cwd and len(relevant)==1):
+                    found = whole and call.get("id") in succeeded
+            if not found:
+                return "craft-excellence", "缺少改动工程的全套测试成功记录。过滤用例、跳过测试、其他目录的成功不能证明本工程全部通过。"
     return None
 
 
@@ -211,6 +222,11 @@ def main():
     prompt, uses, results, final, succeeded = parse_turn(data["transcript_path"], data.get("cwd"), data.get("last_assistant_message"))
     if not final:
         return
+    if data.get("cwd"):
+        for use in uses:
+            if use.get("name") == "Bash":
+                params = use.setdefault("input", {})
+                params["workdir"] = os.path.join(data["cwd"], params.get("workdir") or ".")
     problem = evidence_problem(uses, final, succeeded)
     if problem:
         log_violation("evidence_gate", problem[0], problem[1][:120])

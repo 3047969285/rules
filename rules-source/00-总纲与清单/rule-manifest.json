@@ -120,5 +120,9 @@
     "stableSeconds": 60,
     "installer": "Sync-Rules.ps1 -InstallAutoSync",
     "backgroundTask": "CodexPersonalRulesAutoSync"
-  }
+  },
+  "extensions": [
+    "rule-maintenance",
+    "windows-automation"
+  ]
 }

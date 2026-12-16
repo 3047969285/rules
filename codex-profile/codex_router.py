@@ -41,8 +41,8 @@ def route(prompt):
     if len(prompt) > 8192:
         return ''
     text = QUOTED.sub(' ', prompt).strip()
-    if RULE.search(text):
-        return '规则维护：先查 rs-00-rule-index，区分规则源、生成物和实际加载结果，遵守原请求的只读限制。'
+    if RULE.search(text) or re.search(r"(?:添加|加|新增|修改|合并|删除|废弃|更新|移除|补充).{0,12}(?:个人规则|规则体系|通用规则|规则分册|一条规则|规则文件|新规则|规则$)", text):
+        return '规则维护：先查 rs-00-rule-index 和 rs-rule-maintenance，区分规则源、生成物和实际加载结果，遵守原请求的只读限制。'
     if AUDIT.search(text):
         return '证据核对：按 rs-reasoning-integrity 区分原始材料与推断。'
     if not JAVA.search(text):

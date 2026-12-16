@@ -12,7 +12,8 @@ alwaysApply: false
 - [ ] 无裸字面量魔术数字：离散命名集合→枚举（code/description/手写构造器），独立标量→private static final 常量
 - [ ] 无方法体内 `Pattern.compile()` 调用，正则全部为 `private static final Pattern` 类级常量
 - [ ] 无占位注释（`// ...`/`// (existing fields)` 等）代替实际代码
-- [ ] 集合转换聚合已用 Stream，无冗余 for 循环
+- [ ] 逐个核对新增或修改的方法、构造器最多 60 行，职责单一，主流程可顺读，未用压行、碎片函数或过长调用链规避上限。
+- [ ] 同一语义复用公共实现，集合处理清晰，没有冗余遍历、循环查库或重复转换。
 
 ## 架构规范
 - [ ] 未跨层调用，未私自建顶层包

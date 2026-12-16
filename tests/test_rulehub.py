@@ -39,6 +39,9 @@ class Base(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.src = os.path.join(self.tmp.name, "src")
         self.home = os.path.join(self.tmp.name, "home")
+        env = mock.patch.dict(os.environ, HOME=self.home, USERPROFILE=self.home)
+        env.start()
+        self.addCleanup(env.stop)
         write(os.path.join(self.src, "a", "core-always.mdc"), ALWAYS)
         write(os.path.join(self.src, "b", "java-scoped.mdc"), SCOPED)
         write(os.path.join(self.src, "c", "on-demand.mdc"), ONDEMAND)
@@ -828,6 +831,28 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         ok = [U("改"), USE("1", "Edit", file_path=self.code), RES("1"),
               USE("2", "Bash", command="python3 -m unittest discover"), RES("2"), SAY("全部通过")]
         self.assertIsNone(self.gate(ok))
+
+    def test_all_pass_claim_rejects_subset_skipped_and_other_project(self):
+        for cmd in ("pytest tests/one.py", "cd /elsewhere && pytest", "mvn -DskipTests package",
+                    "mvn -Dtest=OneTest test", "python3 -m unittest tests.test_one", "gradle test --tests One"):
+            with self.subTest(cmd=cmd):
+                got = self.gate([U("修改"), USE("1","Edit",file_path=self.code), RES("1"),
+                                 USE("2","Bash",command=cmd), RES("2"), SAY("测试全部通过")])
+                self.assertTrue(got and got["decision"] == "block")
+
+    def test_gradle_project_marker_precedes_nested_test_folder(self):
+        write(os.path.join(self.proj, "build.gradle.kts"), "")
+        location = os.path.join(self.proj, "src/main/java/App.java")
+        os.makedirs(os.path.join(self.proj, "src/test/java"))
+        turn = [U("修改"), USE("1","Edit",file_path=location), RES("1"),
+                USE("2","Bash",command="./gradlew check",workdir=self.proj), RES("2"), SAY("测试全部通过")]
+        self.assertIsNone(self.gate(turn))
+
+    def test_project_bound_full_suite(self):
+        for path, blocked in [(self.proj, False), (self.tmp.name, True)]:
+            turn = [U("修改"), USE("1","Edit",file_path=self.code), RES("1"),
+                    USE("2","Bash",command="pytest",workdir=path), RES("2"), SAY("测试全部通过")]
+            self.assertEqual(bool(self.gate(turn)),blocked)
 
     def test_failed_or_pending_test_result_does_not_prove_a_pass(self):
         base = [U("改"), USE("1", "Edit", file_path=self.code), RES("1"),

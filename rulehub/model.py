@@ -53,6 +53,16 @@ def _raise(err):
     raise err
 
 
+def manifest_path(src):
+    nested = os.path.join("00-总纲与清单", "rule-manifest.json")
+    flat = "rule-manifest.json"
+    if os.path.isfile(os.path.join(src, flat)):
+        if os.path.isfile(os.path.join(src, nested)):
+            raise ValueError("规则源存在两份清单，请先核对")
+        return flat
+    return nested
+
+
 def load_rules(src):
     """读取规则源 返回 (rules, issues) issues 为 (级别, 文件, 说明)"""
     rules, issues, seen = [], [], {}
@@ -90,16 +100,26 @@ def load_rules(src):
                 issues.append(("error", rel, "正文为空"))
                 continue
             rules.append(Rule(rid, rel, meta["description"], meta.get("when", ""), flag == "true", globs, body))
-    manifest = os.path.join("00-总纲与清单", "rule-manifest.json")
+    manifest = manifest_path(src)
     if os.path.isfile(os.path.join(src, manifest)):
         try:
             with open(os.path.join(src, manifest), encoding="utf-8") as file:
-                names = json.load(file)["alwaysApply"]
+                data = json.load(file)
+                names = data["alwaysApply"]
+            custom = data.get("extensions", [])
+            if not isinstance(custom, list) or not all(isinstance(n, str) and n in seen for n in custom) or len(custom) != len(set(custom)):
+                issues.append(("error", manifest, "扩展规则清单含缺失或重复分册"))
             actual = sorted(r.id + ".mdc" for r in rules if r.always)
             if not isinstance(names, list) or sorted(names) != actual:
                 issues.append(("error", manifest, "alwaysApply 清单与规则源不一致，请核对常驻规则"))
         except (KeyError, ValueError, TypeError):
             issues.append(("error", manifest, "无法读取 alwaysApply 清单"))
+    from .targets import sid
+    unique = set()
+    for rule in rules:
+        if sid(rule) in unique or sid(rule) == "rs-":
+            issues.append(("error", rule.rel, "生成的技能名称重复或为空"))
+        unique.add(sid(rule))
     issues += dangling_refs(rules)
     return rules, issues
 

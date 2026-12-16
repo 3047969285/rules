@@ -14,6 +14,8 @@ import codex_router
 import profile as compiler
 
 CASES = [
+    ("帮我加一条规则", "rs-rule-maintenance"), ("新增个人规则，先不改", "遵守原请求"),
+    ("修改订单计费逻辑，规则保持不变", ""), ("新增规则分册", "rs-rule-maintenance"),
     ("你好", ""), ("继续", ""), ("今天有点累", ""), ("我女朋友在用 JavaScript", ""),
     ("JavaScript 新增一个登录接口", ""), ("优化 springboard 的动画", ""),
     ("修复 Android 的布局 XML", ""), ("更新 application.yml 的含义是什么", ""),
@@ -187,6 +189,42 @@ class Installation(unittest.TestCase):
                          env=self.env,text=True,capture_output=True,timeout=5,check=True)
         if not p.stdout:return ""
         return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+
+    def test_review_stale_candidate_cannot_approve_changed_skill(self):
+        # 在副本中运行，避免验收修改发行目录。
+        copy = self.home / "compiler"
+        copy.mkdir()
+        for name in ("profile.py", "lifecycle.py", "health.py", "core.md", "java.md",
+                     "rules-baseline.json", "reviewed.sha256"):
+            shutil.copyfile(compiler.HERE/name, copy/name)
+        def review(*args):
+            return subprocess.run(["/usr/bin/python3", "-B", str(copy/"profile.py"), "review", *args],
+                                  env=self.env, capture_output=True, text=True, timeout=8)
+        token = review().stdout.strip().split()[-1]
+        baseline = copy/"rules-baseline.json"
+        old = baseline.read_bytes()
+        skill = self.home/"skills/rs-rule-maintenance/SKILL.md"
+        skill.write_text(skill.read_text()+"\n验证条款\n")
+        self.assertNotEqual(review("--accept", token).returncode, 0)
+        self.assertEqual(baseline.read_bytes(), old)
+        self.assertEqual(review("--accept", review().stdout.strip().split()[-1]).returncode, 0)
+        self.assertNotEqual(baseline.read_bytes(), old)
+        self.assertFalse(self.dest.exists())
+
+    def test_check_rebuilds_even_if_both_header_digests_match(self):
+        self.call("deploy")
+        self.call("check")
+        header, body = self.dest.read_bytes().split(b"\n", 1)
+        altered = body + b"old template"
+        self.dest.write_bytes(header.replace(lifecycle.digest(body).encode(), lifecycle.digest(altered).encode())
+                              + b"\n" + altered)
+        self.call("check", ok=False)
+
+    def test_full_code_policy_is_retained(self):
+        self.call("deploy")
+        policy = self.base.read_text().split("## 代码规范\n", 1)[1].split("\n## ", 1)[0].strip()
+        self.assertIn("最多 60 行", policy)
+        self.assertEqual(self.dest.read_text().count(policy), 1)
 
     def test_round_trip(self):
         self.call("deploy")

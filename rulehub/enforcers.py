@@ -8,7 +8,13 @@ FILE = "enforcers.json"
 def load(src):
     try:
         with open(os.path.join(src, FILE), encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+            if not isinstance(data, dict) or any(
+                    not isinstance(v, dict) or not isinstance(v.get("hooks", []), list)
+                    or any(not isinstance(h, str) or not h.strip() for h in v.get("hooks", []))
+                    or not isinstance(v.get("manual", ""), str) for v in data.values()):
+                raise ValueError("执行方式登记格式无效，请检查 enforcers.json")
+            return data
     except FileNotFoundError:
         return {}
 

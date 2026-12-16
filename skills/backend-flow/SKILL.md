@@ -15,6 +15,10 @@ description: 实际变更 Java、Spring 或 MyBatis 工程时使用，按风险�
 
 用户明确要求直接做且需要跳过阶段时，用 `rulehub task skip --reason "<脱敏原因>"`，结束后立即 `rulehub task end-skip`。两次命令使用同一项目和会话，必要时加 `--project <项目目录>` 与 `--session-id <当前会话标识>`。跳过最长一小时，不能覆盖普通任务，不能免除判级、保密和验证。
 
+## 代码质量
+
+先检索可复用的公共实现。单一职责、最多 60 行、不得拆碎或压行的口径见 `craft-excellence`。具备工具时用 `rulehub quality 文件...` 检查长度，通读调用链判断复用、语义和性能。小型任务出现标准风险后，确认方案并执行 `rulehub task escalate --reason 原因`。已通过的文档变化时用 `rulehub task reopen 阶段`，从该阶段重新复核。
+
 ## 建立与推进任务
 
 在对应工程执行 `rulehub task new --name "<任务名>" --level 标准 --reason "<判级理由>"`。小型将等级换为 `小`。过程文档存入 DevDocs，必要的回归测试放入工程。按授权与依赖分工，不强制并行。

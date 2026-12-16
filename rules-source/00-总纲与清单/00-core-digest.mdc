@@ -10,4 +10,5 @@ alwaysApply: true
 - 每句提问按 `prompt-optimize` 内部扩写，复杂任务按 `competitive-collab` 自行裁决，均默认不贴回聊天。
 - 交付按 `craft-excellence`，判断现有程序按 `code-first-facts`，保密按 `security-confidentiality`，能自选模型时按 `cost-effective-models`。
 - 写入前确认授权和范围并读取相关原文；关键输入无法读取或歧义会改变结果时暂停说明。
+- 新增、调整或合并长期规则先读 rule-maintenance.mdc 和 00-rule-index.mdc，核对范围、既有分册与验收证据。
 - 清单只用于路由；只有已注册且实际读取清单的 Hook 才能执行对应校验。
