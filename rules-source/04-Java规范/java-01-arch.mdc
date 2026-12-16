@@ -22,7 +22,7 @@ Controller → Service → ServiceImpl → Mapper → XML
 - 禁止写入无用文件、临时脚本、过程说明、`.bak/.tmp`
 - 禁止私自建 Manager 等平行中间层
 - 配置最小化见 **`java-10-config-boundary`**：默认不写 yml；白名单项仅改既有 application.yml
-- 产出物边界见 **`java-11-artifact-boundary`**：**禁止**向项目写入测试类与过程文件；验证仅 `mvn compile`
+- 产出物边界见 **`java-11-artifact-boundary`**：必要测试与验证按 `java-12-pipeline` 判级，过程文档不入库
 - **禁止内部类、内部枚举、内部接口、局部类、方法内 record（强制）**
   - 不得写在 Controller / Service / ServiceImpl / Mapper / 工具类等任何业务类内部
   - **不得为消除重复代码而引入内部接口或内部适配器类**；POI 等第三方类型无公共父接口时，允许保留签名不同的重载方法

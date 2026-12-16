@@ -23,8 +23,11 @@ alwaysApply: false
 
 # 集合与 Stream
 - **优先 Stream**：集合 filter/map/flatMap/collect/grouping 等转换聚合用 Stream，禁止传统 for 手搓
+- 单步遍历、需要 break 或 continue、带副作用及性能敏感的热点循环可使用 for，并在方案或注释中说明原因
 - 返回集合不为 null，无数据返回空集合；foreach 中禁止 remove/add，用 Iterator
 - `Arrays.asList` 禁止 add/remove/clear
+- 重写 equals 必须重写 hashCode；Map 键对象必须重写两者
+- subList 禁止强转 ArrayList，并注意原集合修改对视图的影响；Comparator 须满足对称性、传递性和等价性
 
 # 并发
 - 禁止 `new Thread()`，须线程池；禁止 `Executors`，用 `ThreadPoolExecutor`
@@ -42,5 +45,6 @@ alwaysApply: false
 |---|---|---|
 | 仅日期 | LocalDate | yyyy-MM-dd |
 | 日期时间 | LocalDateTime | yyyy-MM-dd HH:mm:ss |
+| 需毫秒的日期时间 | LocalDateTime | yyyy-MM-dd HH:mm:ss.SSS |
 
 - 出参 `@JsonFormat`，入参 Query `@DateTimeFormat`；禁止 String 存业务时间

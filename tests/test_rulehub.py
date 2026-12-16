@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -58,6 +59,35 @@ class ModelTests(Base):
         self.assertEqual(kinds, {"core-always": "always", "java-scoped": "scoped", "on-demand": "ondemand"})
         self.assertEqual(next(r for r in rules if r.id == "java-scoped").globs, ["**/*.java", "**/*.xml"])
         self.assertEqual(issues, [])
+
+    def test_manifest_conflicts_are_errors(self):
+        path = os.path.join(self.src, "00-总纲与清单", "rule-manifest.json")
+        write(path, json.dumps({"alwaysApply": ["on-demand.mdc"]}))
+        self.assertEqual(self.sync()[0], 2)
+        write(path, json.dumps({"alwaysApply": ["core-always.mdc"]}))
+        self.assertEqual(load_rules(self.src)[1], [])
+
+    def test_explicit_local_source_and_upstream_change(self):
+        cfg = os.path.join(self.tmp.name, "config.json")
+        upstream = os.path.join(self.tmp.name, "upstream")
+        write(os.path.join(upstream, "x.mdc"), ALWAYS)
+        write(cfg, json.dumps({"source": self.src, "upstream": upstream,
+                              "upstream_digest": history.digest(upstream)}))
+        with mock.patch.dict(os.environ, RULEHUB_CONFIG=cfg, RULEHUB_SOURCE=""):
+            self.assertEqual(run("--home", self.home, "sync", "--dry-run")[0], 0)
+            self.assertIn("core-always", run("list")[1])
+            write(os.path.join(upstream, "x.mdc"), ALWAYS + "变更")
+            self.assertIn("上游", run("--home", self.home, "check")[1])
+            self.assertIn("x", run("--source", upstream, "list")[1])
+
+    def test_check_detects_shadowed_skills_without_changing_them(self):
+        self.assertEqual(self.sync()[0], 0)
+        other = self.path(".agents", "skills", "rs-on-demand", "SKILL.md")
+        write(other, "other")
+        code, out, _ = run("--source", self.src, "--home", self.home, "check")
+        self.assertEqual(code, 1)
+        self.assertIn("重名", out)
+        self.assertEqual(T.read(other), "other")
 
     def test_expand_nested_braces(self):
         self.assertEqual(sorted(expand_glob("**/*.{a,b}")), ["**/*.a", "**/*.b"])
@@ -353,8 +383,15 @@ class RouterAndGateTests(HookRunner, unittest.TestCase):
     def test_router_precision(self):
         for harmless in ("后端服务器重启了吗", "JavaScript 怎么写循环", "我想看看 javadoc 是什么", "把这个 docx 文件删掉"):
             self.assertNotIn("命中按任务技能", self.route(harmless), harmless)
-        for hit in ("帮我写个 Java 接口", "改一下 UserMapper.xml 里的 mapper", "处理黄岛的 xlsx 模板"):
+        for hit in ("帮我写个 Java 接口", "改一下 UserMapper.xml 里的 mapper", "处理示例甲的 xlsx 模板"):
             self.assertIn("命中按任务技能", self.route(hit), hit)
+
+    def test_read_only_java_is_not_a_change(self):
+        for prompt in ("你看看这个 Java 接口的修改有没有影响", "不改 Java，只要分析", "帮我看看 Java 这次修改", "不要修改 Java 接口"):
+            self.assertNotIn("rule-hub:backend-flow", self.route(prompt))
+        self.assertIn("rule-hub:backend-flow", self.route("先看看再修改 Java 接口"))
+        self.assertIn("rule-hub:backend-flow", self.route("修复 Java 接口，不要改数据库"))
+        self.assertIn("rs-00-rule-index", self.route("你看看我的规则体系"))
 
     def test_prompt_scaffold_leaves_the_role_to_the_model(self):
         def ask(prompt):
@@ -368,26 +405,96 @@ class RouterAndGateTests(HookRunner, unittest.TestCase):
                 self.assertNotIn(gone, msg)
         self.assertIn("先用 Skill 工具加载 rule-hub:backend-flow", ask("帮我写个 Java 接口"))
 
-    def test_gate_ignores_non_build_projects_and_accepts_real_builds(self):
-        with tempfile.TemporaryDirectory() as d:
-            def gate(java, command=None):
-                lines = [{"message": {"content": [{"type": "tool_use", "name": "Write", "input": {"file_path": java}}]}}]
-                if command:
-                    lines.append({"message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": command}}]}})
-                t = os.path.join(d, "t.jsonl")
-                write(t, "\n".join(json.dumps(x) for x in lines) + "\n")
-                return self.call("stop_gate.py", {"transcript_path": t})
-            loose = os.path.join(d, "loose", "A.java")
-            write(loose, "class A {}\n")
-            self.assertEqual(gate(loose), "")
-            proj = os.path.join(d, "proj")
-            write(os.path.join(proj, "pom.xml"), "<project/>")
-            java = os.path.join(proj, "src", "B.java")
-            write(java, "class B {}\n")
-            self.assertIn("block", gate(java))
-            self.assertIn("block", gate(java, "echo mvn"))
-            self.assertEqual(gate(java, "cd proj && mvn -q compile"), "")
-            self.assertEqual(gate(java, "./gradlew build"), "")
+
+class StopGateTests(HookRunner, unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cwd = tmp.name
+        self.proj = os.path.join(self.cwd, "proj")
+        write(os.path.join(self.proj, "pom.xml"), "<project/>")
+        write(os.path.join(self.cwd, "other", "build.gradle.kts"), "")
+        self.edit = USE("edit", "Write", file_path=os.path.join(self.proj, "src", "B.java"))
+        self.build = USE("build", "Bash", command="cd proj && mvn -q compile")
+        self.success = self.result("build")
+
+    @staticmethod
+    def result(uid, failed=False):
+        entry = RES(uid)
+        entry["message"]["content"][0]["is_error"] = failed
+        return entry
+
+    def gate(self, *entries):
+        path = os.path.join(self.cwd, "t.jsonl")
+        write(path, "\n".join(json.dumps(e) for e in entries) + "\n")
+        return self.call("stop_gate.py", {"transcript_path": path, "cwd": self.cwd})
+
+    def test_failed_missing_or_unrelated_build_result(self):
+        self.assertEqual(self.gate(self.edit, self.build, self.success), "")
+        for result in ([], [self.result("build", True)], [self.result("other")], [RES("build", "Exit code: 1")],
+                       [RES("build", "Output:\nExit code: 0")], [RES("build", "ok")]):
+            with self.subTest(result=result):
+                self.assertIn("block", self.gate(self.edit, self.build, *result))
+        self.assertIn("block", self.gate(self.edit, self.build, self.success,
+                                         USE("retry", "Bash", command="cd proj && mvn test"), self.result("retry", True)))
+        self.assertIn("block", self.gate(self.build, self.edit, self.success))
+        self.assertEqual(self.gate(self.edit, self.result("edit", True)), "")
+
+    def test_malformed_records_do_not_bypass_known_edits(self):
+        malformed = [[], {"payload": {"type": "message"}}, {"type": "user", "message": False},
+                     {"type": "turn_context", "payload": {"cwd": 12}}, RES(["build"])]
+        self.assertIn("block", self.gate(self.edit, *malformed, self.build))
+        self.assertEqual(self.gate(self.edit, *malformed, self.build, self.success), "")
+
+    def test_project_identity_and_command_validation(self):
+        self.assertEqual(self.gate(USE("e", "Edit", file_path="loose/A.java")), "")
+        self.assertEqual(self.gate(USE("e", "Edit", file_path="proj/ui.xml")), "")
+        for cmd in ("echo mvn compile", "cd proj && echo mvn compile", "cd proj && mvn compile || true",
+                    "cd proj && mvn --version compile", "./gradlew -p other build", "mvn compile"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("block", self.gate(self.edit, USE("build", "Bash", command=cmd), self.success))
+        self.assertEqual(self.gate(self.edit, USE("build", "Bash", command="./mvnw -f proj/pom.xml test"), self.success), "")
+        other = USE("g", "MultiEdit", file_path="other/src/C.java")
+        built = [USE("gradle", "Bash", command="cd other && ./gradlew build"), self.result("gradle")]
+        self.assertIn("block", self.gate(self.edit, other, *built))
+        self.assertEqual(self.gate(self.edit, other, *built, self.build, self.success), "")
+
+    def test_mapper_xml_last_edit_and_turn_boundary(self):
+        for path in ("proj/src/mapper/Orders.xml", "proj/src/resources/OrdersMapper.xml"):
+            edit = USE("xml", "Edit", file_path=path)
+            self.assertIn("block", self.gate(self.edit, self.build, self.success, edit))
+            self.assertEqual(self.gate(edit, self.build, self.success), "")
+        self.assertEqual(self.gate(self.edit, SAY("上一轮"), U("下一个问题")), "")
+        self.assertIn("block", self.gate(self.edit, RES("edit"), SAY("完成")))
+
+    def test_codex_patch_and_exec_events(self):
+        patch = {"type": "event_msg", "payload": {"type": "patch_apply_end", "call_id": "p", "success": True,
+                                                  "changes": {"proj/src/B.java": {"type": "update"}}}}
+        result = {"type": "event_msg", "payload": {"type": "exec_command_end", "call_id": "x", "exit_code": 1,
+                                                   "cwd": self.proj, "command": ["/bin/zsh", "-lc", "mvn compile"]}}
+        self.assertIn("block", self.gate(patch, result))
+        result["payload"]["exit_code"] = 0
+        self.assertEqual(self.gate(patch, result), "")
+        self.assertEqual(self.gate(patch, {"type": "event_msg", "payload": {"type": "user_message"}}), "")
+        patch["payload"]["success"] = False
+        self.assertEqual(self.gate(patch), "")
+
+    def test_codex_call_outputs_and_polling(self):
+        def item(kind, uid, **body):
+            return {"type": "response_item", "payload": dict(body, type=kind, call_id=uid)}
+        edit = item("custom_tool_call", "p", name="apply_patch", input="*** Update File: proj/src/B.java\n")
+        done = item("custom_tool_call_output", "p", output='{"metadata":{"exit_code":0}}')
+        self.assertEqual(self.gate(edit), "")
+        self.assertEqual(self.gate(edit, item("custom_tool_call_output", "p", output='{"metadata":{"exit_code":1}}')), "")
+        cmd = item("function_call", "c", name="exec_command", arguments=json.dumps({"cmd":"mvn test","workdir": self.proj}))
+        for code in (0, 1):
+            out = item("function_call_output", "c", output=f"Process exited with code {code}\nOutput:\nhello")
+            self.assertEqual("block" in self.gate(edit, done, cmd, out), bool(code))
+        waiting = item("function_call_output", "c", output="Process running with session ID 12\n")
+        self.assertIn("block", self.gate(edit, done, cmd, waiting))
+        poll = item("function_call", "j", name="write_stdin", arguments='{"session_id":12,"chars":""}')
+        result = item("function_call_output", "j", output="Process exited with code 0\nOutput:\n")
+        self.assertEqual(self.gate(edit, done, cmd, waiting, poll, result), "")
 
 
 class HistoryTests(Base):
@@ -687,14 +794,14 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         if config is not None:
             cfg = os.path.join(self.tmp.name, "c.json")
             write(cfg, json.dumps(config))
-        out = self.call("evidence_gate.py", {"transcript_path": t, "stop_hook_active": active}, cfg, env)
+        out = self.call("evidence_gate.py", {"transcript_path": t, "stop_hook_active": active, "turn_id": "test-turn"}, cfg, env)
         return json.loads(out) if out else None
 
     def stub(self, reply, record=None):
         path = os.path.join(self.tmp.name, "stub.sh")
         write(path, "#!/bin/sh\n" + (f"cat > {record}\n" if record else "cat > /dev/null\n") + f"cat <<'EOF'\n{reply}\nEOF\n")
         os.chmod(path, 0o755)
-        return {"RULEHUB_REVIEWER_CMD": path}
+        return {"RULEHUB_REVIEWER_CMD": path, "RULEHUB_REVIEW_TURN": "test-turn"}
 
     def test_claim_without_any_tool_is_blocked(self):
         got = self.gate([U("验证过了吗"), SAY("已验证通过")])
@@ -721,6 +828,39 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         ok = [U("改"), USE("1", "Edit", file_path=self.code), RES("1"),
               USE("2", "Bash", command="python3 -m unittest discover"), RES("2"), SAY("全部通过")]
         self.assertIsNone(self.gate(ok))
+
+    def test_failed_or_pending_test_result_does_not_prove_a_pass(self):
+        base = [U("改"), USE("1", "Edit", file_path=self.code), RES("1"),
+                USE("2", "Bash", command="python3 -m unittest discover")]
+        failure = RES("2", "failure")
+        failure["message"]["content"][0]["is_error"] = True
+        for extra in [[], [failure], [RES("other")]]:
+            self.assertIn("成功", self.gate(base + extra + [SAY("测试通过")])["reason"])
+        later = [failure, USE("3", "Bash", command="python3 -m unittest discover"), RES("3")]
+        self.assertIsNone(self.gate(base + later + [SAY("测试通过")]))
+
+    def test_codex_patch_and_build_results_are_bound_to_the_current_turn(self):
+        def row(kind, **fields):
+            return {"type": "response_item", "payload": dict(type=kind, **fields)}
+        begin = row("message", role="user", content=[{"type": "input_text", "text": "修复"}])
+        edit = row("custom_tool_call", name="apply_patch", call_id="e",
+                   input="*** Begin Patch\n*** Update File: " + self.code + "\n@@\n-old\n+new\n*** End Patch")
+        edited = row("custom_tool_call_output", call_id="e", output="Exit code: 0\nOutput:\nSuccess.")
+        check = row("function_call", name="exec_command", call_id="t", arguments=json.dumps({"cmd":"pytest"}))
+        final = row("message", role="assistant", content=[{"type":"output_text", "text":"测试通过"}])
+        base = [begin, edit, edited, check]
+        for code in (1, 0):
+            output = row("function_call_output", call_id="t", output=f"Process exited with code {code}\nOutput:\nfixture")
+            result = self.gate(base + [output, final])
+            if code:
+                self.assertIn("成功", result["reason"])
+            else:
+                self.assertIsNone(result)
+        self.assertIn("没有调用", self.gate(base + [output, final, begin, final])["reason"])
+        running = row("function_call_output", call_id="t", output="Process running with session ID 7")
+        poll = row("function_call", name="write_stdin", call_id="poll", arguments='{"session_id":7}')
+        end = row("function_call_output", call_id="poll", output="Process exited with code 0\nOutput:\nOK")
+        self.assertIsNone(self.gate(base + [running, poll, end, final]))
 
     def test_non_code_edits_and_stop_hook_active_pass(self):
         memo = os.path.join(self.tmp.name, "memory", "x.md")
@@ -754,6 +894,14 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         self.assertIsNone(self.gate(turn, config={"hooks": {"rule_review": False}}, env=self.stub(bad)))
         self.assertIsNone(self.gate(turn))
 
+    def test_automatic_external_review_needs_exact_turn_authorization(self):
+        record = os.path.join(self.tmp.name, "seen.txt")
+        env = self.stub('{"violations":[]}', record)
+        turn = [U("看看"), USE("1", "Bash", command="ls"), RES("1"), SAY("已查看")]
+        for scope in ("", "another-turn"):
+            self.gate(turn, env=dict(env, RULEHUB_REVIEW_TURN=scope))
+            self.assertFalse(os.path.exists(record))
+
     def test_reviewer_input_is_redacted_and_contains_the_turn(self):
         record = os.path.join(self.tmp.name, "seen.txt")
         key = "AKIA" + "ABCDEFGHIJKLMNOP"
@@ -778,10 +926,10 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
 
     def test_reviewer_sees_facts_from_the_middle_of_a_moderate_output(self):
         record = os.path.join(self.tmp.name, "seen3.txt")
-        out = "头部\n" + "填充\n" * 60 + "/proj/黄岛 -> 是 git 仓库\n" + "尾部填充\n" * 60
-        self.gate([U("查仓库"), USE("1", "Bash", command="git check"), RES("1", out), SAY("黄岛是 git 仓库")],
+        out = "头部\n" + "填充\n" * 60 + "/proj/示例甲 -> 是 git 仓库\n" + "尾部填充\n" * 60
+        self.gate([U("查仓库"), USE("1", "Bash", command="git check"), RES("1", out), SAY("示例甲是 git 仓库")],
                   env=self.stub('{"violations":[]}', record))
-        self.assertIn("/proj/黄岛 -> 是 git 仓库", T.read(record))
+        self.assertIn("/proj/示例甲 -> 是 git 仓库", T.read(record))
 
     def test_very_long_output_keeps_head_and_tail_and_says_so(self):
         record = os.path.join(self.tmp.name, "seen4.txt")

@@ -3,7 +3,7 @@
 import json
 import sys
 
-from _cfg import enabled, log_violation, new_text, trial
+from _cfg import changes, enabled, log_violation, new_text, trial
 from _secrets import ALLOW, CONFIG_FILE, scan
 
 
@@ -22,8 +22,12 @@ def main():
     data = json.load(sys.stdin)
     if data.get("hook_event_name") != "PreToolUse":
         return
-    tool_input = data.get("tool_input") or {}
-    hard, soft = scan(new_text(tool_input), bool(CONFIG_FILE.search(tool_input.get("file_path", "").replace("\\", "/"))))
+    hard, soft = [], []
+    for tool_input in changes(data):
+        path = tool_input.get("file_path", "").replace("\\", "/")
+        found, possible = scan(new_text(tool_input), bool(CONFIG_FILE.search(path)))
+        hard.extend(found)
+        soft.extend(possible)
     tip = f"\n规则 security-confidentiality：凭证不得明文写入文件。改用环境变量或配置占位；确属示例可在该行加注释 {ALLOW}"
     if hard:
         log_violation("secret_guard", "security-confidentiality", "deny " + kinds(hard))

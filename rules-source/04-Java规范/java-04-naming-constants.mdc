@@ -29,11 +29,11 @@ alwaysApply: false
 /**
  * 供电所线路明细列索引
  */
-public enum HuangDaoRiskPlanLedgerColumnEnum {
+public enum RiskPlanLedgerColumnEnum {
     STATION(1, "变电站名"), LINE_NAME(3, "线路名");
     @Getter private final int code;
     @Getter private final String description;
-    HuangDaoRiskPlanLedgerColumnEnum(int code, String description) {
+    RiskPlanLedgerColumnEnum(int code, String description) {
         this.code = code; this.description = description;
     }
 }

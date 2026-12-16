@@ -5,3 +5,28 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rulehub.config import enabled, in_scope, log_violation, new_text, read_violations, reviewers, trial, trial_rules  # noqa: E402,F401
+
+
+def changes(data):
+    """统一 Claude 文件操作和 Codex 的整段补丁。只把新增行交给内容守卫。"""
+    inp = data.get("tool_input") or {}
+    if data.get("tool_name") != "apply_patch":
+        return [inp]
+    patch = inp.get("command", "")
+    cwd = data.get("cwd") or os.getcwd()
+    if not isinstance(patch, str) or not isinstance(cwd, str):
+        return []
+    files, item = [], None
+    for line in patch.splitlines():
+        if line.startswith(("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: ")):
+            path = line.split(": ", 1)[1]
+            if not path or "\x00" in path:
+                return []
+            item = {"file_path": os.path.abspath(os.path.join(cwd, path)), "add": [], "remove": []}
+            files.append(item)
+        elif line == "*** End Patch":
+            break
+        elif item is not None and line.startswith(("+", "-")):
+            item["add" if line[0] == "+" else "remove"].append(line[1:])
+    return [{"file_path": f["file_path"], "new_string": "\n".join(f["add"]),
+             "old_string": "\n".join(f["remove"])} for f in files]

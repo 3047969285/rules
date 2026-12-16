@@ -1,6 +1,5 @@
 {
   "version": 2,
-  "mergedFrom": "AI规则体系-当前版.rar",
   "userHome": "%USERPROFILE%",
   "alwaysApply": [
     "00-core-digest.mdc",
@@ -9,8 +8,7 @@
     "reply-style-core.mdc",
     "security-confidentiality.mdc",
     "competitive-collab.mdc",
-    "prompt-optimize.mdc",
-    "cost-effective-models.mdc"
+    "prompt-optimize.mdc"
   ],
   "competitiveCollab": [
     "competitive-collab.mdc"
@@ -30,7 +28,6 @@
       "java-09-checklist.mdc",
       "java-10-config-boundary.mdc",
       "java-11-artifact-boundary.mdc",
-      "reasoning-integrity.mdc",
       "java-12-pipeline.mdc"
     ],
     "conditional": [
@@ -117,7 +114,7 @@
     "reply-style-girlfriend-pro.mdc"
   ],
   "sync": {
-    "cloudSource": "https://github.com/3047969285/codex-personal-rules",
+    "cloudSource": "origin",
     "localClone": "%USERPROFILE%/codex-personal-rules",
     "intervalMinutes": 5,
     "stableSeconds": 60,

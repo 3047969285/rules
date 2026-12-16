@@ -51,6 +51,8 @@ class PipelineBase(unittest.TestCase):
         write(self.verdict_file, text)
 
     def t(self, *args):
+        if args[0] == "review":
+            args = (*args, "--allow-external")  # 隔离的本地桩，显式走外部评审分支
         return run("task", *args, "--project", self.proj)
 
     def new(self, level="标准"):
@@ -133,8 +135,8 @@ class TaskCommandTests(PipelineBase):
         with mock.patch.dict(os.environ, {"RULEHUB_REVIEWER_CMD": broken}):
             code, out, _ = self.t("review", "prd")
         self.assertEqual(code, 1)
-        self.assertIn("network-outbound denied", out)
-        self.assertIn("api.anthropic.com", out)
+        self.assertNotIn("network-outbound denied", out)
+        self.assertIn("退出码 1", out)
         self.assertEqual(task.load_state(tpath)["reviews"]["prd"]["verdict"], "unavailable")
 
     def test_artifact_changed_after_review_needs_new_review(self):
@@ -226,6 +228,34 @@ class TaskCommandTests(PipelineBase):
         self.assertIn("下一阶段 prd", out)
         self.assertIn("需求文档缺少或未填写", out)
 
+    def test_default_requires_local_review_without_invoking_a_command(self):
+        path = self.new("小")
+        write(os.path.join(path, "prd.md"), prd("小"))
+        args = ["task", "review", "prd", "--project", self.proj]
+        with mock.patch.object(task, "ask_reviewer", side_effect=AssertionError("unauthorized")):
+            self.assertEqual(run(*args)[0], 2)
+            self.assertEqual(run(*args, "--local-verdict", "pass")[0], 2)
+            self.assertEqual(run(*args, "--local-verdict", "fail", "--note", "缺少边界")[0], 1)
+            self.assertEqual(self.t("advance", "prd")[0], 2)
+            self.assertEqual(run(*args, "--local-verdict", "pass", "--note", "已核对验收边界")[0], 0)
+            self.assertEqual(task.load_state(path)["reviews"]["prd"]["model"], "local")
+            self.assertEqual(self.t("advance", "prd")[0], 0)
+
+    def test_external_prompt_omits_project_diff_raw_logs_and_credentials(self):
+        path = self.new("小")
+        state = task.load_state(path)
+        marker = "synthetic" + "Marker"
+        write(os.path.join(path, "prd.md"), prd("小") + "password=" + marker)
+        state["files_written"] = [self.src(), os.path.join(self.tmp.name, "foreign.java")]
+        state["reason"] = "sensitive-reason"
+        with mock.patch.object(task, "run_record", return_value={"cmd":"raw-shell", "exit":0, "tail":"private-output"}), \
+             mock.patch.object(task.subprocess, "run", side_effect=AssertionError("no global diff")):
+            packet = task.stage_prompt(path, state, "impl")
+        self.assertIn("OrderController.java", packet)
+        self.assertIn("[已脱敏]", packet)
+        for value in [marker, "private-output", "raw-shell", "foreign.java", "sensitive-reason", self.proj]:
+            self.assertNotIn(value, packet)
+
     def test_review_can_be_switched_off_and_counts_as_skipped(self):
         cfg = os.path.join(self.tmp.name, "c.json")
         write(cfg, json.dumps({"hooks": {"stage_review": False}}))
@@ -283,13 +313,90 @@ class StageGateTests(PipelineBase):
         self.assertEqual(decision, "deny")
         self.assertIn("不在接口文档", reason)
 
-    def test_skip_task_allows_everything(self):
-        code, out, _ = self.t("skip", "--reason", "用户说直接做")
+    def test_skip_is_session_scoped_and_can_be_closed(self):
+        code, out, _ = self.t("skip", "--reason", "用户说直接做", "--session-id", "s")
         self.assertEqual(code, 0)
         for name in ("A.java", "B.java", "C.java"):
             self.assertIsNone(task.gate_decision(self.src(name), "s"))
-        self.assertEqual(task.load_state(task.active_task(self.proj))["level"], "跳过")
+        self.assertIn("跳过", self.t("status", "--session-id", "s")[1])
+        self.assertTrue(task.tests_allowed(self.src(test=True), "s"))
+        for other in ("", "other"):
+            self.assertIsNone(task.active_task(self.proj, other))
+            self.assertFalse(task.tests_allowed(self.src(test=True), other))
+            self.assertIsNone(task.gate_decision(self.src("A.java"), other))
+            self.assertEqual(task.gate_decision(self.src("B.java"), other)[0], "deny")
+        self.assertEqual(self.t("end-skip", "--session-id", "other")[0], 2)
+        self.assertEqual(self.t("skip", "--reason", "重复跳过", "--session-id", "s")[0], 2)
+        self.assertEqual(self.t("end-skip", "--session-id", "s")[0], 0)
+        self.assertIsNone(task.active_task(self.proj, "s"))
+        self.assertFalse(task.tests_allowed(self.src(test=True), "s"))
+        self.assertEqual(self.t("end-skip", "--session-id", "s")[0], 2)
         self.assertEqual(self.t("skip", "--reason", " ")[0], 2)
+
+    def test_skip_requires_a_session_and_expires_even_without_explicit_close(self):
+        with mock.patch.dict(os.environ, {"RULEHUB_SESSION_ID": "", "CODEX_THREAD_ID": "", "CLAUDE_CODE_SESSION_ID": ""}):
+            self.assertEqual(self.t("skip", "--reason", "直接做")[0], 2)
+            self.assertEqual(task.tasks_of(self.proj), [])
+        with mock.patch.dict(os.environ, {"RULEHUB_SESSION_ID": "local-session"}):
+            self.assertEqual(self.t("skip", "--reason", "直接做，token=demo-placeholder")[0], 0)
+            self.assertIsNone(task.active_task(self.proj))
+            self.assertIn("跳过", self.t("status")[1])
+            path = task.active_task(self.proj, "local-session")
+            record = task.load_state(path)
+            self.assertNotIn("local-session", json.dumps(record))
+            self.assertNotIn("demo-placeholder", record["reason"])
+            for delta in (-1, 3600, 7200):
+                with mock.patch.object(task.time, "time", return_value=record["created"] + delta):
+                    self.assertIsNone(task.active_task(self.proj, "local-session"))
+
+    def test_old_unscoped_skip_is_inert_without_rewriting_it(self):
+        old = task.make_task_dir(self.proj, "skip")
+        state = {"project": self.proj, "name": "skip", "level": "跳过", "created": task.time.time(), "done": False}
+        task.save_state(old, state)
+        self.assertIsNone(task.active_task(self.proj, "s"))
+        self.assertFalse(task.tests_allowed(self.src(test=True), "s"))
+        self.assertEqual(self.t("end-skip", "--session-id", "s")[0], 2)
+        self.new("小")
+        self.assertEqual(state, task.load_state(old))
+
+    def test_new_task_supersedes_skip_and_skip_cannot_bypass_a_pending_task(self):
+        self.assertEqual(self.t("skip", "--reason", "直接做", "--session-id", "s")[0], 0)
+        normal = self.new("小")
+        self.assertEqual(task.active_task(self.proj, "s"), normal)
+        self.assertEqual(self.t("skip", "--reason", "直接做", "--session-id", "other")[0], 2)
+        self.assertEqual(self.t("end-skip", "--session-id", "s")[0], 2)
+        self.assertEqual(task.gate_decision(self.src(), "s")[0], "deny")
+        self.assertFalse(task.tests_allowed(self.src(test=True), "s"))
+        self.to_stage(normal, "小", "final")
+        self.assertIsNone(task.active_task(self.proj, "s"))
+
+    def test_same_named_projects_are_isolated_and_aliases_match(self):
+        other = os.path.join(self.tmp.name, "other", "shop")
+        write(os.path.join(other, "pom.xml"), "<project/>")
+        alias = os.path.join(self.tmp.name, "alias")
+        os.symlink(self.proj, alias)
+        skip = task.skip_task(alias, "直接做", "s")
+        self.assertEqual(task.active_task(self.proj, "s"), skip)
+        self.assertIsNone(task.active_task(other, "s"))
+        ordinary = task.new_task(other, "other", "小", "普通变更")
+        self.assertEqual(task.active_task(other, "s"), ordinary)
+        self.assertEqual(task.active_task(alias, "s"), skip)
+        self.assertIsNone(task.active_task(self.proj))
+        replacement = os.path.join(self.tmp.name, "replacement")
+        os.symlink(other, replacement)
+        os.replace(replacement, alias)
+        self.assertEqual(task.active_task(self.proj, "s"), skip)
+        self.assertEqual(task.active_task(alias, "s"), ordinary)
+        self.assertNotEqual(self.new("小"), ordinary)
+
+    def test_session_cache_is_confined_and_same_project_uses_one_key(self):
+        alias = os.path.join(self.tmp.name, "alias")
+        os.symlink(self.proj, alias)
+        key = "../session/example"
+        sf, _ = task.session_files(key, self.proj)
+        self.assertEqual(os.path.dirname(sf), os.path.join(task.cache_dir(), "sessions"))
+        self.assertEqual(task.session_files(key, alias)[0], sf)
+        self.assertNotIn("example", sf)
 
     def test_task_state_files_are_protected_but_documents_are_not(self):
         tpath = self.new("小")
@@ -320,11 +427,62 @@ class HookIntegrationTests(PipelineBase, HookRunner):
         out = self.call(script, payload, extra_env=env)
         return json.loads(out)["hookSpecificOutput"] if out else None
 
+    def patch(self, script, text):
+        data = {"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "session_id": "hs",
+                "cwd": self.proj, "tool_input": {"command": "*** Begin Patch\n" + text + "\n*** End Patch"}}
+        out = self.call(script, data)
+        return json.loads(out)["hookSpecificOutput"] if out else None
+
+    def test_codex_actual_patch_shape_reaches_all_three_guards(self):
+        sql = "*** Update File: src/main/resources/mapper/UserMapper.xml\n@@\n-select id from app\n+SELECT * FROM app"
+        self.assertEqual(self.patch("java_guard.py", sql)["permissionDecision"], "deny")
+        self.assertIn("标准", self.patch("stage_gate.py", sql)["permissionDecisionReason"])
+        self.assertIsNone(self.patch("java_guard.py", sql.replace("SELECT *", "SELECT id")))
+        self.assertEqual(self.patch("stage_gate.py", "*** Add File: A.java\n+@Transactional")["permissionDecision"], "deny")
+        multi = "*** Add File: README.md\n+ok\n*** Add File: src/main/java/A.java\n+throw new RuntimeException();"
+        self.assertEqual(self.patch("java_guard.py", multi)["permissionDecision"], "deny")
+        key = "AKIA" + "ABCDEFGHIJKLMNOP"
+        self.assertEqual(self.patch("secret_guard.py", multi + "\n+" + key)["permissionDecision"], "deny")
+        self.assertIsNone(self.patch("secret_guard.py", "*** Update File: a.txt\n@@\n-" + key + "\n+removed"))
+
+    def test_protected_rename_and_multi_file_denial_leave_no_session_residue(self):
+        target = os.path.join(self.docs, "some", "state.json")
+        move = "*** Update File: a.txt\n*** Move to: " + target + "\n@@\n-a\n+b"
+        self.assertEqual(self.patch("stage_gate.py", move)["permissionDecision"], "deny")
+        multi = "*** Add File: A.java\n+class A {}\n*** Add File: B.java\n+class B {}"
+        self.assertEqual(self.patch("stage_gate.py", multi)["permissionDecision"], "deny")
+        self.assertIsNone(self.patch("stage_gate.py", "*** Add File: C.java\n+class C {}"))
+
+    def test_direct_high_risk_edit_cannot_be_classified_as_simple(self):
+        self.assertIn("标准", self.hook("stage_gate.py", self.src(), content="@PostMapping")["permissionDecisionReason"])
+        self.assertIsNone(self.hook("stage_gate.py", self.src(), content="// @PostMapping"))
+        self.assertEqual(self.t("skip", "--session-id", "hs", "--reason", "直接做")[0], 0)
+        self.assertIsNone(self.hook("stage_gate.py", self.src(), content="@Transactional"))
+
+    def test_non_api_change_can_document_reason_without_forged_endpoints(self):
+        text = api().replace(api().splitlines()[3], "不适用，纯 SQL 优化")
+        self.assertEqual(task.validate_api(text), [])
+        self.assertTrue(task.validate_api(text.replace("不适用，纯 SQL 优化", "不适用")))
+        self.assertTrue(task.validate_api(text.replace("- src/main/java/com/shop/OrderController.java", "")))
+
     def test_stage_gate_script_denies_second_file(self):
         self.assertIsNone(self.hook("stage_gate.py", self.src()))
         got = self.hook("stage_gate.py", self.src("Two.java"))
         self.assertEqual(got["permissionDecision"], "deny")
         self.assertIn("后端开发流水线闸门", got["permissionDecisionReason"])
+
+    def test_both_hooks_limit_skip_to_matching_session(self):
+        test_file = self.src(test=True, name="OrderTest.java")
+        self.assertEqual(self.t("skip", "--reason", "直接做", "--session-id", "other")[0], 0)
+        self.assertEqual(self.hook("java_guard.py", test_file)["permissionDecision"], "ask")
+        self.assertIsNone(self.hook("stage_gate.py", self.src("One.java")))
+        self.assertEqual(self.hook("stage_gate.py", self.src("Two.java"))["permissionDecision"], "deny")
+        self.assertEqual(self.t("skip", "--reason", "直接做", "--session-id", "hs")[0], 0)
+        self.assertIsNone(self.hook("java_guard.py", test_file))
+        self.assertIsNone(self.hook("stage_gate.py", self.src("Two.java")))
+        self.assertEqual(self.t("end-skip", "--session-id", "hs")[0], 0)
+        self.assertEqual(self.hook("java_guard.py", test_file)["permissionDecision"], "ask")
+        self.assertEqual(self.hook("stage_gate.py", self.src("Two.java"))["permissionDecision"], "deny")
 
     def test_java_guard_stops_asking_about_tests_once_the_task_allows_them(self):
         test_file = self.src(test=True, name="OrderTest.java")

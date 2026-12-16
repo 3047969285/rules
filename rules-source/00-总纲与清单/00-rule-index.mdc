@@ -1,27 +1,31 @@
 ---
-description: 按需规则索引 说明常驻内容与任务分类路由
+description: 规则体系维护、跨平台同步或任务路由不清时，查阅规则目录和对应端的加载方式
 alwaysApply: false
 ---
 
 # 规则索引
 
-## 云端来源与同步
+## 规则源与平台加载
 
-- 唯一源：`%USERPROFILE%\codex-personal-rules` 私有仓库；`rules/` 保存规则原文。
-- `.cursor/rules`、`.agents/skills`、`.codex/AGENTS.md` 和桌面目录是自动安装的本机副本。
-- 后台任务每 5 分钟拉取并安装；云端 clone 中稳定 60 秒的改动自动提交推送。
-- 多台电脑同时修改同一文件发生冲突时停止自动合并，保留两边提交并记入本机同步日志。
-- Mac 上由 rule-hub 工具从本目录生成 Claude Code、Codex、Cursor 各自格式并校验，工具在 `~/项目/rule-hub`。
+- Windows 使用 codex-personal-rules 仓库的 rules 目录。macOS 使用 rulehub 解析的规则源，默认先查 iCloud 文稿目录下的规则体系。运行 rulehub check 检查规则和生成物。公开仓库只允许放经保密检查的通用内容。
+- Windows 后台拉取、提交与冲突处理只适用于对应的 Windows 同步任务；不要据此推断 macOS 或当前 Codex 会话已经同步。
+- 本机 Codex V4 入口为 `$CODEX_HOME/AGENTS.override.md`，由 Codex规则V4 生成，原始全局指令位于 `$CODEX_HOME/AGENTS.md`（默认 `~/.codex/AGENTS.md`）；项目根目录到当前目录的 `AGENTS.md` 提供逐层项目规则。rule-hub 管理其中标记的区块。
+- rule-hub 为 Codex 生成的用户技能位于 `$CODEX_HOME/skills/<技能名>/SKILL.md`。根据当前会话提供的技能名称和描述选择匹配项，再完整读取其 `SKILL.md`；Claude Code 的 `Skill` 工具不是 Codex 调用方式。
+- Codex 插件钩子只在 Codex 当前安装并启用相应插件钩子时执行。Claude 的钩子配置不能单独证明 Codex 已注册或运行该钩子。
+- 需要分别分发到 Mac/Windows 与 Codex/Claude/Cursor 时，使用 `rulehub package <输出目录>` 从同一规则源生成六个原生格式包；输出目录必须放在规则源之外，避免包内 `.mdc` 被重新读作源规则。
 
 ## 常驻最小层
 
 - 00-core-digest.mdc：优先级、任务分类、安全边界和完成判定
-- craft-excellence.mdc：质量优先。不得为交差降标；代码符合规范、简洁、可复用、健壮、安全；仓库已有测试必须跑全套
+- craft-excellence.mdc：质量优先。不得为交差降标；代码符合规范、简洁、可复用、健壮、安全；Java 按 java-12-pipeline 分级，其他工程跑已有全套
 - code-first-facts.mdc：先读相关代码和本次命令输出，再下结论。禁止用推测代替没打开的实现
 - reply-style-core.mdc：简体中文和基础回复风格
 - security-confidentiality.mdc：最小读取、脱敏和外传边界
 - competitive-collab.mdc：复杂任务由当前代理自己审查、自己当裁判，拆成细则后再执行。禁止三个模型审批。拿不定先问用户。简单任务不启动
-- prompt-optimize.mdc：每句提问先扩写为角色、任务、规则、约束、示例、输出、输入，再执行。简单问题直接改，不召开裁决
+- prompt-optimize.mdc：每句提问按需整理角色、任务与约束，再执行。简单问题直接改，不召开裁决
+
+## 按需选型
+
 - cost-effective-models.mdc：能自选模型时优先性价比档。每天约 7 小时、连续约半个月、三个项目同时跑时，固定 Composer 2.5，不开 Fast
 
 ## 仅在命中任务时加载
@@ -40,17 +44,19 @@ alwaysApply: false
 
 ## Java / XML
 
-- 实际改动 Java/XML 时使用 user-rules-java 技能和 rule-manifest.json 中的通用、条件分册
-- Controller/Service、Mapper/XML、枚举常量、异常日志安全按代码内容追加对应分册
+- 实际变更 Java、Spring 或 MyBatis 工程时先按 java-12-pipeline 判级，单凭 XML/YAML 后缀不触发，按文件与任务加载已生成的 `rs-java-01` 至 `rs-java-12` 技能，以及本索引登记的通用、条件分册。
+- Controller/Service、Mapper/XML、枚举常量、异常日志安全按代码内容追加对应分册。
 
 ## 文档与项目模板
 
-- 实际处理 DOCX/XLS/XLSX、模板、源文件或结果样例时使用 user-rules-documents 技能
-- 先读取 rule-manifest.json 登记的项目模板规则；模板或必要输入无法完整读取时暂停
+- 实际处理 DOCX/XLS/XLSX、模板、源文件或结果样例时，从当前 Codex 技能清单中选择对应文档技能，并读取当前规则源下的 `rule-manifest.json`（按分类存放时在 00-总纲与清单） 登记的项目模板规则。
+- 项目规则或必要输入无法定位、读取时，暂停依赖该规则的部分并说明缺项。
 - 文档证据审计加载 reasoning-integrity.mdc
 
 ## 路由约束
 
 - 清单登记加载关系，不会自行运行 Hook；Hook 只有在实际注册并读取清单时才能执行校验
 - 规则正文按任务加载，不把全部分册复制到常驻入口
-- Cursor 专属 enforce-user-rules 不是 Codex 自动入口；Codex 以 AGENTS.md 和 Skills 路由
+- Codex 以全局/项目 `AGENTS.md` 和可发现的 `SKILL.md` 技能路由；按需技能说明只保留触发条件，细则留在对应技能中。
+- 清单负责路由；只有当前 Codex 配置中已注册并启用的 hook 才执行机器校验。检查生成物一致不等于证明 hook 已运行。
+- Cursor 专属 `enforce-user-rules` 不是 Codex 自动入口。

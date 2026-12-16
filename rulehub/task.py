@@ -10,7 +10,7 @@ from .config import config, enabled, log_violation, reviewers
 from . import review_run
 from .review_run import ask_reviewer, extract_json
 
-DEFAULT_ROOT = "/Volumes/Games/Projects/DevDocs"
+DEFAULT_ROOT = "~/DevDocs"
 MARKERS = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle")
 STAGES = {"小": ["prd", "tests", "impl", "final"], "标准": ["prd", "api", "tests", "impl", "final"]}
 ARTIFACT = {"prd": "prd.md", "api": "api.md", "tests": "test-plan.md"}
@@ -24,10 +24,11 @@ DIMENSIONS = ["正常", "边界", "异常", "权限", "并发", "幂等", "数�
 REQUIRED_DIMS = {"小": DIMENSIONS[:3], "标准": DIMENSIONS}
 PLACEHOLDER = "（待补全）"
 PROTECTED = ("state.json", "red.json", "green.json")
+SKIP_TTL = 3600
 CHECKS = {
     "prd": ["需求是否具体可验收，没有臆造用户没提供的信息", "待确认点是否真实列出了会改变结果的未知项", "范围是否与用户原话一致，没有扩范围", "非功能要求与约束是否合理"],
-    "api": ["接口字段是否完整（路径、方法、参数、校验、响应、状态码、鉴权、幂等）", "是否覆盖需求里的全部业务规则",
-            "是否遵守 Controller→Service→ServiceImpl→Mapper→XML 分层", "文件清单是否最小，是否复用已有能力而不是新建", "事务、并发、异常处理是否明确"],
+    "api": ["接口不适用时理由是否充分，否则字段是否完整（路径、方法、参数、校验、响应、状态码、鉴权、幂等）", "是否覆盖需求里的全部业务规则",
+            "涉及接口时是否遵守 Controller→Service→ServiceImpl→Mapper→XML 分层", "文件清单是否最小，是否复用已有能力而不是新建", "事务、并发、异常处理是否明确"],
     "tests": ["测试是否覆盖需求的业务规则和每个接口", "各维度用例是否有实质内容，不适用是否给了理由",
               "红阶段失败的原因是缺少实现，而不是测试本身写错（看红的输出）", "测试是否可重复，没有依赖外部环境的脆弱断言"],
     "impl": ["实现是否只改了清单内文件，没有越界", "是否遵守分层、异常、日志、事务规范", "测试是否由绿证明通过，且没有被改弱", "有无遗漏的业务规则或异常路径"],
@@ -51,7 +52,7 @@ def project_root(path):
     d = os.path.dirname(os.path.abspath(path)) if not os.path.isdir(path) else os.path.abspath(path)
     while d != os.path.dirname(d):
         if any(os.path.exists(os.path.join(d, m)) for m in MARKERS):
-            return d
+            return os.path.realpath(d)
         d = os.path.dirname(d)
     return None
 
@@ -89,8 +90,29 @@ def tasks_of(project):
     return [os.path.join(base, n) for n in names]
 
 
-def active_task(project):
-    return next((t for t in tasks_of(project) if not load_state(t).get("done")), None)
+def session_key(session_id):
+    """只保存会话摘要，缺失标识时绝不授予跳过权限。"""
+    return sha(session_id.strip()) if isinstance(session_id, str) and session_id.strip() else ""
+
+
+def active_task(project, session_id=""):
+    """同名项目按真实路径隔离，已启动的普通任务永久取代之前的跳过授权。"""
+    project = os.path.realpath(project)
+    key, now = session_key(session_id), time.time()
+    skip, granted_at, last_task = None, 0, 0
+    for t in tasks_of(project):
+        state = load_state(t)
+        if not state.get("project") or os.path.realpath(state["project"]) != project:
+            continue
+        created = state.get("created", 0)
+        if state["level"] != "跳过":
+            if not state.get("done"):
+                return t
+            last_task = max(last_task, created)
+        elif key and state.get("session_hash") == key and granted_at < created:
+            granted_at = created
+            skip = t if not state.get("done") and 0 <= now - created < SKIP_TTL else None
+    return skip if granted_at > last_task else None
 
 
 def sections(text):
@@ -126,7 +148,9 @@ def manifest(text):
 def validate_api(text):
     sec = sections(text)
     problems = [f"接口文档缺少或未填写「{h}」" for h in API_SECTIONS if not filled(sec.get(h, ""))]
-    problems += [f"接口文档里没有出现「{w}」，接口要素不全" for w in API_WORDS if w not in text]
+    endpoints = sec.get("接口清单", "")
+    if not re.fullmatch(r"不适用[，,:： ]+\s*\S.{1,}", endpoints):
+        problems += [f"接口文档里没有出现「{w}」，接口要素不全" for w in API_WORDS if w not in endpoints]
     if not manifest(text):
         problems.append("「新增与修改文件清单」里至少要有一个文件，用 - 开头逐行列出")
     return problems
@@ -168,7 +192,7 @@ TEMPLATES = {"prd": lambda level: "# 需求文档\n\n" + "".join(f"## {h}\n{PLAC
 
 def make_task_dir(proj, slug):
     """目录名带时间 同一秒重名时加序号 绝不覆盖"""
-    base = os.path.join(devdocs_root(), os.path.basename(proj), time.strftime("%Y%m%d-%H%M%S") + "-" + slug)
+    base = os.path.join(devdocs_root(), os.path.basename(os.path.realpath(proj)), time.strftime("%Y%m%d-%H%M%S") + "-" + slug)
     for i in range(1, 100):
         path = base if i == 1 else f"{base}-{i}"
         try:
@@ -189,27 +213,47 @@ def new_task(project, name, level, reason):
         raise TaskError(f"{project} 不在 Maven 或 Gradle 工程里")
     if not root_available():
         raise TaskError(f"固态文档目录不可用: {devdocs_root()}")
-    if active_task(proj):
-        raise TaskError(f"该项目还有未完成的任务 {active_task(proj)}，先完成它")
+    current = active_task(proj)
+    if current:
+        raise TaskError(f"该项目还有未完成的任务 {current}，先完成它")
     slug = re.sub(r"[^A-Za-z0-9-]+", "-", name).strip("-") or "task-" + sha(name)[:6]
     tpath = make_task_dir(proj, slug)
     for stage in STAGES[level]:
         if stage in ARTIFACT:
             with open(os.path.join(tpath, ARTIFACT[stage]), "w", encoding="utf-8") as f:
                 f.write(TEMPLATES[stage](level))
-    save_state(tpath, {"level": level, "reason": reason, "project": proj, "name": name, "stages": [], "done": False,
+    save_state(tpath, {"level": level, "reason": review_run.redact(reason), "project": proj, "name": review_run.redact(name), "stages": [], "done": False,
                        "created": time.time(), "files_written": [], "last_source_write": 0, "reviews": {}})
     return tpath
 
 
-def skip_task(project, reason):
+def skip_task(project, reason, session_id=""):
     proj = project_root(project)
     if not proj or not reason.strip() or not root_available():
         raise TaskError("需要在工程里执行、写明用户要求直接做的原因，且固态文档目录可用")
+    key = session_key(session_id)
+    if not key:
+        raise TaskError("缺少当前会话标识，请用 --session-id 指定")
+    if active_task(proj, session_id):
+        raise TaskError("本项目有未完成任务或当前会话已有跳过记录，不能重复跳过")
     tpath = make_task_dir(proj, "skip")
-    save_state(tpath, {"level": "跳过", "reason": reason, "project": proj, "name": "skip", "stages": [], "done": False,
+    save_state(tpath, {"level": "跳过", "reason": review_run.redact(reason), "project": proj, "name": "skip", "stages": [], "done": False,
+                       "session_hash": key,
                        "created": time.time(), "files_written": [], "last_source_write": 0, "reviews": {}})
-    log_violation("stage_gate", "java-12-pipeline", "用户要求直接做 跳过流水线: " + reason[:80])
+    log_violation("stage_gate", "java-12-pipeline", "用户要求直接做，仅当前会话临时跳过")
+    return tpath
+
+
+def end_skip(project, session_id):
+    proj = project_root(project)
+    tpath = active_task(proj, session_id) if proj and session_key(session_id) else None
+    if not tpath:
+        raise TaskError("当前会话没有有效的跳过记录，请核对 --session-id")
+    state = load_state(tpath)
+    if state["level"] != "跳过":
+        raise TaskError("普通任务不能用 end-skip 结束")
+    state["done"] = True
+    save_state(tpath, state)
     return tpath
 
 
@@ -227,14 +271,14 @@ def record_run(tpath, kind, cmd, cwd):
     try:
         r = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=900)
     except subprocess.TimeoutExpired:
-        raise TaskError(f"命令超过 900 秒: {cmd}")
-    out = (r.stdout + r.stderr)[-1500:]
+        raise TaskError("测试命令超过 900 秒")
+    out = review_run.redact(r.stdout + r.stderr)[-1500:]
     if kind == "red" and r.returncode == 0:
         raise TaskError("红阶段要求测试先失败，但命令成功了：说明测试没有覆盖新行为，或实现已经存在。请先让测试因缺少实现而失败。")
     if kind == "green" and r.returncode != 0:
-        raise TaskError("绿阶段要求全套测试通过，但命令失败了：\n" + out)
+        raise TaskError(f"绿阶段要求全套测试通过，命令退出码 {r.returncode}：\n" + out)
     with open(os.path.join(tpath, kind + ".json"), "w", encoding="utf-8") as f:
-        json.dump({"cmd": cmd, "exit": r.returncode, "tail": out, "time": time.time()}, f, ensure_ascii=False, indent=1)
+        json.dump({"cmd": review_run.redact(cmd), "exit": r.returncode, "tail": out, "time": time.time()}, f, ensure_ascii=False, indent=1)
     return r.returncode, out
 
 
@@ -245,30 +289,27 @@ def run_record(tpath, kind):
         return None
 
 
-def git_context(proj):
-    def git(*a):
-        try:
-            return subprocess.run(["git", "-C", proj, *a], capture_output=True, text=True, timeout=10).stdout
-        except (OSError, subprocess.SubprocessError):
-            return ""
-    return git("status", "--short")[:1500], git("diff", "HEAD")[:8000]
-
-
 def stage_prompt(tpath, state, stage):
-    parts = [f"任务: {state['name']}　难度: {state['level']}　难度理由: {state['reason']}"]
+    parts = [f"难度: {state['level']}"]
     for s in ("prd", "api", "tests"):
         if s in STAGES[state["level"]] and (s == stage or STAGES[state["level"]].index(s) < STAGES[state["level"]].index(stage)):
-            parts.append(f"=== {ARTIFACT[s]} ===\n{read(os.path.join(tpath, ARTIFACT[s]))[:6000]}")
+            path = os.path.join(tpath, ARTIFACT[s])
+            if os.path.islink(path):
+                raise TaskError("评审材料不能使用链接")
+            body = review_run.redact(read(path))
+            parts.append(f"=== {ARTIFACT[s]} ===\n{body[:6000]}" + ("（已截断）" if len(body) > 6000 else ""))
     for kind in ("red", "green"):
         rec = run_record(tpath, kind)
         if rec and stage in ("tests", "impl", "final"):
-            parts.append(f"=== {kind} 记录 ===\n命令 {rec['cmd']} 退出码 {rec['exit']}\n{rec['tail'][-800:]}")
+            parts.append(f"=== {kind} 记录 ===\n退出码 {rec['exit']}")
     if stage == "final":
         done = [f"{s}: {state['reviews'][s]['verdict']}（{state['reviews'][s]['model']}）" for s in STAGES[state["level"]] if s in state["reviews"] and s != stage]
         parts.append("=== 各阶段评审结论 ===\n" + ("\n".join(done) or "无"))
     if stage in ("impl", "final"):
-        status, diff = git_context(state["project"])
-        parts.append(f"=== 工程改动 git status ===\n{status}\n=== git diff HEAD（截断）===\n{diff}")
+        project = os.path.realpath(state["project"])
+        paths = [os.path.relpath(os.path.realpath(f), project) for f in state["files_written"]
+                 if os.path.realpath(f).startswith(project + os.sep)]
+        parts.append("=== 本任务登记的文件（只含相对路径，源码须在本地核对）===\n" + "\n".join(paths)[:2000])
     items = "\n".join(f"{i + 1}. {c}" for i, c in enumerate(CHECKS[stage]))
     return ("你是后端开发流水线的阶段评审员，只读。对照清单评审下面的产物，只报告有明确证据的问题。\n"
             f"评审阶段: {stage}\n清单:\n{items}\n\n"
@@ -276,7 +317,7 @@ def stage_prompt(tpath, state, stage):
             "有任何具体问题 verdict 必须是 fail，没有明确问题才是 pass。\n\n" + "\n\n".join(parts))
 
 
-def review(tpath, stage):
+def review(tpath, stage, *, allow_external=False, local=None, note=""):
     state = load_state(tpath)
     if stage != next_stage(state):
         raise TaskError(f"现在该评审的阶段是 {next_stage(state)}，不是 {stage}")
@@ -289,13 +330,26 @@ def review(tpath, stage):
         green = run_record(tpath, "green")
         if not green or green["exit"] != 0 or green["time"] < state["last_source_write"]:
             raise TaskError("需要在最后一次修改源码之后有一次绿的全套测试记录：rulehub task green --cmd \"<测试命令>\"")
-    if not enabled("stage_review"):
+    if local is not None:
+        if local not in ("pass", "fail") or not note.strip() or allow_external:
+            raise TaskError("本地独立复核需要 pass 或 fail 及 --note 脱敏依据，不能同时请求外部复核")
+        evidence = review_run.redact(note.strip())[:500]
+        findings = [{"rule": "local", "evidence": evidence}] if local == "fail" else []
+        rec = {"verdict": local, "model": "local", "findings": findings, "note": evidence}
+    elif not enabled("stage_review"):
         rec = {"verdict": "skipped", "findings": [], "model": "-"}
+    elif not allow_external:
+        raise TaskError("未调用外部服务。请先独立复核，随后用 --local-verdict pass|fail --note <脱敏依据> 记录结论。"
+                        "仅在用户明确同意本阶段材料外发时才可用 --allow-external。")
     else:
         model = reviewers()["claude"]
-        data = extract_json(ask_reviewer(stage_prompt(tpath, state, stage), model, 120)) or {}
-        findings = [f for f in data.get("findings", []) if isinstance(f, dict) and str(f.get("evidence", "")).strip()]
-        verdict = "pass" if data.get("verdict") == "pass" and not findings else "fail" if data else "unavailable"
+        data = extract_json(ask_reviewer(stage_prompt(tpath, state, stage), model, 120, authorized=allow_external)) or {}
+        if not isinstance(data.get("findings"), list):
+            data = {}
+        findings = [{"rule": review_run.redact(str(f.get("rule", "")))[:80],
+                     "evidence": review_run.redact(str(f["evidence"]))[:500]}
+                    for f in data.get("findings", []) if isinstance(f, dict) and str(f.get("evidence", "")).strip()]
+        verdict = "pass" if data.get("verdict") == "pass" and not data["findings"] else "fail" if data else "unavailable"
         rec = {"verdict": verdict, "findings": findings[:8], "model": model, "error": review_run.last_error if verdict == "unavailable" else ""}
     rec.update(time=time.time(), stamp=stamp(tpath, state, stage))
     state["reviews"][stage] = rec
@@ -303,8 +357,10 @@ def review(tpath, stage):
     os.makedirs(os.path.join(tpath, "reviews"), exist_ok=True)
     with open(os.path.join(tpath, "reviews", stage + ".md"), "w", encoding="utf-8") as f:
         f.write(f"# {stage} 评审：{rec['verdict']}（{rec['model']}）\n\n" + "\n".join(f"- [{x.get('rule', '')}] {x['evidence']}" for x in rec["findings"]) + "\n")
-    for x in rec["findings"]:
-        log_violation("stage_review", "java-12-pipeline", f"{stage}: {x['evidence']}"[:200])
+        if rec.get("note") and not rec["findings"]:
+            f.write(rec["note"] + "\n")
+    if rec["findings"]:
+        log_violation("stage_review", "java-12-pipeline", f"{stage} 评审未通过")
     return rec
 
 
@@ -336,7 +392,10 @@ def advance(tpath, stage):
 
 def status_lines(tpath):
     state = load_state(tpath)
-    nxt = next_stage(state) if state["level"] != "跳过" else None
+    if state["level"] == "跳过":
+        expiry = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(state["created"] + SKIP_TTL))
+        return [f"本会话已临时跳过，最晚 {expiry} 失效，可用 rulehub task end-skip 提前结束"]
+    nxt = next_stage(state)
     lines = [f"任务 {tpath}", f"难度 {state['level']}（{state['reason']}）", f"已完成 {state['stages'] or '无'}　下一阶段 {nxt or ('已完成' if state['done'] else '无')}"]
     if nxt:
         rev = state["reviews"].get(nxt)
@@ -350,7 +409,8 @@ def is_test_file(path):
 
 
 def is_source(path):
-    return path.endswith(".java") or (path.endswith(".xml") and "/mapper" in path.replace("\\", "/").lower())
+    norm = path.replace("\\", "/").lower()
+    return norm.endswith((".java", "mapper.xml")) or (norm.endswith(".xml") and "/mapper" in norm)
 
 
 def entry_matches(entry, path):
@@ -358,10 +418,10 @@ def entry_matches(entry, path):
     return p.endswith(entry.lstrip("./")) or os.path.basename(entry) == os.path.basename(p)
 
 
-def tests_allowed(path):
+def tests_allowed(path, session_id=""):
     """已有任务且需求或接口阶段已通过 此时写测试文件不必再询问"""
     proj = project_root(path)
-    t = active_task(proj) if proj and root_available() else None
+    t = active_task(proj, session_id) if proj and root_available() else None
     if not t:
         return False
     state = load_state(t)
@@ -369,14 +429,15 @@ def tests_allowed(path):
 
 
 def session_files(session_id, proj):
-    path = os.path.join(cache_dir(), "sessions", f"{session_id or 'nosession'}-{sha(proj)[:8]}.json")
+    key = session_key(session_id) or "nosession"
+    path = os.path.join(cache_dir(), "sessions", f"{key}-{sha(os.path.realpath(proj))[:16]}.json")
     try:
         return path, set(json.loads(read(path)))
     except ValueError:
         return path, set()
 
 
-def gate_decision(path, session_id=""):
+def gate_decision(path, session_id="", *, standard=False, multiple=False, preview=False):
     """写文件前的阶段闸门 返回 (deny, 原因) 或 None 表示不表态"""
     real = os.path.realpath(path)
     root = os.path.realpath(devdocs_root())
@@ -392,17 +453,23 @@ def gate_decision(path, session_id=""):
         if proj and enabled("stage_gate"):
             log_violation("stage_gate", "java-12-pipeline", "固态文档目录不可用 闸门放行")
         return None
-    t = active_task(proj)
+    t = active_task(proj, session_id)
     if t is None:
+        if standard:
+            return "deny", "本次涉及接口、事务或 Mapper SQL。请按标准变更确认方案并建任务。"
+        if multiple:
+            return "deny", "同一次补丁修改多个源文件，请先按小型或标准变更建任务。"
         sf, files = session_files(session_id, proj)
         if real in files or not files:
+            if preview:
+                return None
             os.makedirs(os.path.dirname(sf), exist_ok=True)
             with open(sf, "w", encoding="utf-8") as f:
                 json.dump(sorted(files | {real}), f)
             return None
         return "deny", ("本次会话已改过一个源文件，现在要改第二个，说明不是极简改动。请先判断难度并建任务：\n"
                         'rulehub task new --project "' + proj + '" --name <任务名> --level 小|标准 --reason "<难度理由>"\n'
-                        '用户明确要求直接做时：rulehub task skip --project "' + proj + '" --reason "<用户原话>"')
+                        '用户明确要求直接做时：rulehub task skip --project "' + proj + '" --reason "<原因摘要>" --session-id "<当前会话标识>"')
     state = load_state(t)
     if state["level"] == "跳过":
         return None
@@ -417,6 +484,8 @@ def gate_decision(path, session_id=""):
         entries = manifest(read(os.path.join(t, "api.md")))
         if entries and not any(entry_matches(e, path) for e in entries):
             return "deny", f"{os.path.basename(path)} 不在接口文档的「新增与修改文件清单」里。先更新 api.md 并重新评审，或改用清单内的文件。任务 {t}"
+    if preview:
+        return None
     state["files_written"] = sorted(set(state["files_written"]) | {real})
     state["last_source_write"] = time.time()
     save_state(t, state)

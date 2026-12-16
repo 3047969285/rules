@@ -41,7 +41,7 @@
   },
   "java-09-checklist": {
     "hooks": [
-      "stop_gate: 改 Maven/Gradle 工程里的 Java 后必须编译"
+      "stop_gate: 修改 Java 或 Mapper XML 后按工程核对构建退出结果"
     ]
   },
   "java-10-config-boundary": {
@@ -60,14 +60,14 @@
     "hooks": [
       "stop_gate: Java 编译",
       "evidence_gate(结束前): 有测试的项目改代码后必须跑过测试",
-      "rule_review(最便宜模型只读复核): 声称完成是否有对应验证"
+      "rule_review(仅本轮获授权后外部复核): 声称完成是否有对应验证"
     ],
     "manual": "质量标准本身靠自觉"
   },
   "code-first-facts": {
     "hooks": [
       "evidence_gate(结束前): 声称验证或完成必须有本轮工具证据",
-      "rule_review(最便宜模型只读复核): 结论是否有证据支撑"
+      "rule_review(仅本轮获授权后外部复核): 结论是否有证据支撑"
     ],
     "manual": "读到什么再判断属认知纪律 只能抽查"
   },
@@ -80,13 +80,13 @@
   "00-architect-stance": {
     "manual": "独立判断属认知纪律",
     "hooks": [
-      "rule_review(最便宜模型只读复核): 是否与此前说过的话冲突或只是附和"
+      "rule_review(仅本轮获授权后外部复核): 是否与此前说过的话冲突或只是附和"
     ]
   },
   "security-confidentiality": {
     "hooks": [
       "secret_guard(写前): 私钥、云与代码托管令牌直接拒绝；带密码的连接串、疑似明文口令询问",
-      "rule_review(最便宜模型只读复核): 回复里的凭证、内网地址、个人信息"
+      "rule_review(仅本轮获授权后外部复核): 回复里的凭证、内网地址、个人信息"
     ],
     "manual": "最小读取、不外传、个人信息脱敏靠自觉",
     "gap": "内网地址与个人信息、Bash 命令里的凭证只有复核员抽查 没有确定性检查"
@@ -97,7 +97,7 @@
   "competitive-collab": {
     "manual": "复杂任务裁决属流程判断",
     "hooks": [
-      "rule_review(最便宜模型只读复核): 含糊或不可逆的事是否先说出判断"
+      "rule_review(仅本轮获授权后外部复核): 含糊或不可逆的事是否先说出判断"
     ]
   },
   "prompt-optimize": {
@@ -121,7 +121,7 @@
   "agent-exec-minimal": {
     "manual": "直接交付流程靠自觉",
     "hooks": [
-      "rule_review(最便宜模型只读复核): 是否越界或多出无关文件"
+      "rule_review(仅本轮获授权后外部复核): 是否越界或多出无关文件"
     ]
   },
   "quality-gate-advisor": {
@@ -139,7 +139,7 @@
   "java-12-pipeline": {
     "hooks": [
       "stage_gate(写前): 没建任务不得改第二个源文件，阶段未通过评审不得写测试或实现，清单外文件被拒",
-      "rulehub task: 产物结构校验、先红后绿记录、阶段只读评审"
+      "rulehub task: 产物结构校验、先红后绿记录、本地评审记录、单次授权外部复核、按会话限时跳过"
     ],
     "manual": "难度判断是否合理靠评审员抽查"
   },

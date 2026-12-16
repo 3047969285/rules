@@ -1,14 +1,14 @@
 ---
 name: rule-hub
-description: 维护或排查用户的规则体系时使用，包括同步规则到 Claude Code、Codex、Cursor，检查规则是否被正确生成，检查规则源重复和格式问题
+description: 维护或排查跨平台规则、执行检查、同步规则、诊断来源冲突和生成物漂移时使用
 ---
 
-规则源是 `.mdc` 目录（默认 iCloud `Documents/规则体系`），改规则只改源，不改生成物。命令在插件目录下，用 `python3 "${CLAUDE_PLUGIN_ROOT}/bin/rulehub"` 调用：
+先核对 `rs-00-rule-index` 和当前入口。只读排查不改文件。修改时编辑选定的 `.mdc` 规则源，生成物交给工具维护。命令可用 `rulehub`、仓库根目录的 `python3 bin/rulehub` 或插件环境中的 `python3 "${CLAUDE_PLUGIN_ROOT}/bin/rulehub"`。
 
-- 同步：`sync`，加 `--dry-run` 只看不写；Cursor 项目规则加 `--target cursor --project <项目目录>`
-- 生成跨平台安装包：`package <输出目录>`，生成 Mac/Windows × codex/Claude/cursor 六个目录；输出放在规则源之外，可加 `--dry-run` 预览或 `--check` 校验
-- 检查生成物是否与源一致且结构合法：`check`，有问题退出码非零
-- 检查规则源格式、引用和重复：`lint --dups`，`lint --fix` 只规范化格式
-- 查看分类：`list`
+1. 用 `doctor` 确认来源和环境。优先级为 `--source`、`RULEHUB_SOURCE`、配置 `source`，未指定时依次查 iCloud 文稿、本机文稿、桌面的“规则体系”。配置独立工作副本时，核对 `upstream` 和 `upstream_digest`，有变化先比较合并，不自动回写上游或刷新基线。
+2. 用 `lint --dups` 检查格式、引用、重复行与常驻清单，用 `list` 查看分类。仅经授权才用 `lint --fix` 规范格式。`enforcement --strict` 检查执行者登记，实际触发情况需要另验。
+3. 用 `check` 检查生成物及 Codex 重名技能。重名时核对 `~/.agents/skills` 与 `~/.codex/skills` 的来源、差异和所有权，保留备份，不自动删除。另查 `AGENTS.override.md`、项目入口、Hook 注册、信任状态和实际事件。
+4. 先 `sync --dry-run` 核对改动，授权后执行 `sync` 并复跑 `check`。Cursor 项目规则使用 `--target cursor --project <项目目录> sync`。同步失败时按目标核对是否部分写入。
+5. 跨平台分发使用 `package <输出目录>` 生成 Mac 与 Windows 的 Codex、Claude、Cursor 六套包。输出放在规则源外，用 `--dry-run` 预览或 `--check` 比对。未明确授权不得外发或发布。
 
-排查"规则没生效"的顺序：先 `check`；再看 `~/.claude/rules/` 里是否有 `rs-` 文件；再看 SessionStart 是否跑过 sync。sync 退出码 2 表示护栏触发（源缺失、无规则、源有错误、AGENTS.md 超 32KiB），已有规则保持不变，按报错修源即可。
+排查规则是否生效时，区分生成文件、当前客户端实际加载、Hook 实际运行三项证据。默认在本地复核。阶段外发须用户逐次明确授权后使用 `--allow-external`。结束时外部复核还要求本轮非空 `turn_id` 与 `RULEHUB_REVIEW_TURN` 完全一致。

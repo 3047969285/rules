@@ -1,0 +1,329 @@
+"""Codex profile acceptance tests. Run with /usr/bin/python3 -B -m unittest test_codex_arch."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import shlex
+
+import lifecycle
+import codex_router
+import profile as compiler
+
+CASES = [
+    ("你好", ""), ("继续", ""), ("今天有点累", ""), ("我女朋友在用 JavaScript", ""),
+    ("JavaScript 新增一个登录接口", ""), ("优化 springboard 的动画", ""),
+    ("修复 Android 的布局 XML", ""), ("更新 application.yml 的含义是什么", ""),
+    ("Spring Boot 有什么特点", ""), ("Java 的实现原理是什么", ""),
+    ("他在项目中完成了吗", ""), ("修一下截图里这个颜色", ""),
+    ("解释一下```Java\n// 实现一个接口\n```", ""),
+    ("只看 Java 为什么报错，不要改", "Java 分析"),
+    ("审查 MyBatis 的更新语句，只读", "Java 分析"),
+    ("先不要修改 Java 接口，只给方案", "Java 分析"),
+    ("Java 修改为什么失败了", "Java 分析"),
+    ("排查 Spring Boot 日志，不要改工程", "Java 分析"),
+    ("Review UserMapper.xml without changes", "Java 分析"),
+    ("只分析 Foo.java，不执行", "Java 分析"),
+    ("修复 Java 登录接口", "标准流程"),
+    ("修改 Spring Boot 事务范围", "标准流程"),
+    ("给 MyBatis 新增 SQL 查询", "03-mapper-xml"),
+    ("修复订单的 OrderMapper.xml 动态查询", "03-mapper-xml"),
+    ("Java 修改 application.yml 现有配置", "10-config-boundary"),
+    ("Java 优化错误日志的脱敏处理", "06-error-log-security"),
+    ("Refactor the Java service", "Java 变更"),
+    ("帮我优化整个规则体系", "规则维护"),
+    ("帮我核对来源", "证据核对"),
+    ("只读查看 Java 的修改", "Java 分析"),
+    ("Java 修改需求" + "x" * 8300 + "不要改", ""),
+    ("修复SpringBoot事务", "标准流程"),
+    ("更新Maven依赖", "Java 变更"),
+    ("修改Foo.java文件", "Java 变更"),
+    ("Review Java update without editing files", "Java 分析"),
+    ("修复JavaScript API", ""),
+    ("检查 Codex 规则", "规则维护"),
+    ("新增Java接口？先评审", "Java 分析"),
+    ("只评估 Java 重构成本", "Java 分析"),
+    ("Java 登录接口要不要改成异步", "Java 分析"),
+    ("讲解一下 Spring Boot 的实现", "Java 分析"),
+    ("评审 Java 新增接口的计划", "Java 分析"),
+    ("帮我分析一下 Java 更新失败的原因", "Java 分析"),
+    ("Java 重构给点思路，只给建议", "Java 分析"),
+    ("能不能优化 Java 线程池", "Java 分析"),
+    ("Java 接口新增字段可行吗", "Java 分析"),
+    ("Java 修改方案，不允许编辑", "Java 分析"),
+    ("Assess Java update risks", "Java 分析"),
+    ("Can we refactor Java DAO?", "Java 分析"),
+    ("解释这段需求“修改 Java 登录接口”", ""),
+    ("这是上一轮的消息「新增 MyBatis 查询」", ""),
+    ("> 修改 Java 接口\n继续看", ""),
+    ("代码示例\n~~~java\n// 修改 Java 接口\n~~~", ""),
+    ("JavaScript 项目删除接口", ""),
+    ("嗯嗯，可以昂", ""),
+    ("先不改了，继续", ""),
+    ("把 Java 线程池改为可配置", "标准流程"),
+    ("修复 Java 死锁", "标准流程"),
+    ("优化 Spring Boot 跨服务调用", "标准流程"),
+    ("Java 添加唯一索引", "标准流程"),
+    ("调整 MyBatis 隔离级别", "标准流程"),
+    ("Java 增加乐观锁", "标准流程"),
+    ("Migrate Java database schema", "标准流程"),
+    ("Replace Java service factory", "Java 变更"),
+    ("给 UserMapper.xml 补上空值条件", "03-mapper-xml"),
+    ("Java 删除重复日志", "06-error-log-security"),
+    ("Java 替换旧配置", "10-config-boundary"),
+    ("修复 Java 接口，不要修改数据库，只给方案", "Java 分析"),
+    ("先看看 Java 接口的修改", "Java 分析"),
+    ("帮我看看 Java 这次修改", "Java 分析"),
+    ("Java 新增接口，只出设计", "Java 分析"),
+    ("修改 Java 代码的风险有哪些", "Java 分析"),
+    ("Java 接口这次修改有问题吗", "Java 分析"),
+    ("修复 Java 接口，别提交", "仅在授权范围内修改"),
+    ("修复 Java 接口，不要修改文档", "仅在授权范围内修改"),
+    ("修改 Java 接口，但别改数据库", "仅在授权范围内修改"),
+    ("优化 Java 事务，先分析再实现", "标准流程"),
+    ("先看看再修改 Java 事务", "标准流程"),
+    ("先分析再实现 Java 接口，但现在不要动代码", "Java 分析"),
+    ("Java 只看日志，不要改数据库", "Java 分析"),
+    ("Java 接口不要修改文档", ""),
+    ("Java 接口，不要修改数据库和代码", "Java 分析"),
+    ("Java 修改接口，不要改数据库，先不要写代码", "Java 分析"),
+    ("只读检查 Java 接口，别提交", "Java 分析"),
+    ("不要改 Java 接口，别提交", "Java 分析"),
+    ("Java 新增接口，仅做评估", "Java 分析"),
+    ("继续，之前说的都不改", ""),
+    ("不要优化 Java 接口", "Java 分析"),
+    ("暂时别重构 Java Service", "Java 分析"),
+    ("Do not refactor Java API", "Java 分析"),
+    ("不要删除 Java 里的旧方法", "Java 分析"),
+    ("不要新增 Java 接口，别提交", "Java 分析"),
+    ("只帮我看看 Java 接口的修改", "Java 分析"),
+    ("Java 先分析再实现？只给方案", "Java 分析"),
+    ("你看看我的规则体系", "规则维护"),
+    ("只读分析这个规则体系", "规则维护"),
+    ("帮我修复完善这个规则体系", "规则维护"),
+    ("规则体系，帮我瞅瞅", "规则维护"),
+    ("看一下 Codex 规则", "规则维护"),
+    ("请评估 rule-hub", "规则维护"),
+    ("解释这句话“看看我的规则体系”", ""),
+    ("你看看这个 Java 接口的修改有没有影响", "Java 分析"),
+    ("Java 这个改造有没有风险", "Java 分析"),
+    ("修改 Java 接口会不会影响前端", "Java 分析"),
+    ("Java 接口新增字段有什么影响", "Java 分析"),
+    ("帮我瞅瞅 Java 的修改", "Java 分析"),
+    ("看一眼 Foo.java 这次的更新", "Java 分析"),
+    ("你先看看 Java 接口，再修改", "标准流程"),
+    ("先看一下 Java 接口然后修复，别提交", "仅在授权范围内修改"),
+    ("帮我看看 Java 接口再修改", "标准流程"),
+    ("你帮我修改 Java 接口，再看看日志", "标准流程"),
+    ("修复 Java 接口，不要改 SQL", "仅在授权范围内修改"),
+    ("先看看 Java 接口再修改，只给方案", "Java 分析"),
+    ("只看 MyBatis 的 SQL 查询，不要修改", "Java 分析"),
+    ("修复订单的 OrderMapper.xml 动态查询", "标准流程"),
+    ("给 MyBatis 新增 SQL 查询", "标准流程"),
+    ("修改MyBatis的SQL查询条件", "标准流程"),
+    ("修改 Java 接口、MyBatis SQL、配置和权限，别提交", "标准流程"),
+]
+
+
+class Routing(unittest.TestCase):
+    def test_mapper_changes_without_database_intent(self):
+        for prompt in ["修改 UserMapper.xml 的注释", "调整 MyBatis 日志格式", "修复 Java 的 ObjectMapper 配置",
+                       "修改 MyBatis SQL 日志格式", "修改 UserMapper.xml 的 SQL 注释"]:
+            with self.subTest(prompt=prompt):
+                hint=codex_router.route(prompt)
+                self.assertIn("Java 变更",hint)
+                self.assertNotIn("标准流程",hint)
+
+    def test_matrix(self):
+        for prompt, expected in CASES:
+            with self.subTest(prompt=prompt):
+                hint=codex_router.route(prompt)
+                if expected:
+                    self.assertIn(expected,hint)
+                else:
+                    self.assertEqual(hint,"")
+                if expected=="Java 分析":
+                    self.assertNotIn("Java 变更",hint)
+                self.assertLessEqual(len(hint.encode()),320)
+
+    def test_untrusted_text_is_not_in_output(self):
+        sentinel="TEST_ONLY_PRIVATE_13141"
+        hint=codex_router.route("修改 Java 接口和日志配置，MyBatis "+sentinel)
+        self.assertNotIn(sentinel,hint)
+        self.assertIn("06-error-log-security",hint)
+        self.assertLessEqual(len(hint.encode()),320)
+
+
+class Installation(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory(prefix="profile QA ")
+        self.addCleanup(tmp.cleanup)
+        self.home=Path(tmp.name)
+        self.dest=self.home/"AGENTS.override.md"
+        self.hooks=self.home/"hooks.json"
+        self.base=self.home/"AGENTS.md"
+        shutil.copyfile(compiler.BASE,self.base)
+        for name in json.loads((compiler.HERE/"rules-baseline.json").read_bytes()):
+            source = compiler.HOME/"skills"/name/"SKILL.md"
+            dest = self.home/"skills"/name/"SKILL.md"
+            dest.parent.mkdir(parents=True)
+            shutil.copyfile(source, dest)
+        self.env=dict(os.environ,CODEX_HOME=str(self.home))
+
+    def call(self,action,ok=True):
+        p=subprocess.run(["/usr/bin/python3","-B",str(compiler.HERE/"profile.py"),action],env=self.env,
+                         text=True,capture_output=True,timeout=8)
+        self.assertEqual(p.returncode==0,ok,p.stderr)
+        return p.stdout+p.stderr
+
+    def submit(self,prompt,event="UserPromptSubmit"):
+        hook=json.loads(self.hooks.read_bytes())["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+        args=shlex.split(hook["command"])
+        self.assertEqual(args[:3],["/usr/bin/python3","-I","-B"])
+        p=subprocess.run(args,input=json.dumps(dict(prompt=prompt,hook_event_name=event)),
+                         env=self.env,text=True,capture_output=True,timeout=5,check=True)
+        if not p.stdout:return ""
+        return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+
+    def test_round_trip(self):
+        self.call("deploy")
+        stamp=self.dest.stat().st_ino
+        self.call("deploy")
+        self.assertEqual(self.dest.stat().st_ino,stamp)
+        self.assertIn("内容一致",self.call("status"))
+        self.assertEqual(self.submit("你好"),"")
+        self.assertEqual(self.submit("修改 Java 接口","Stop"),"")
+        self.assertIn("标准流程",self.submit("修改 Java 接口"))
+        self.assertEqual(len(list(self.home.glob("local-codex-router-*.py"))),1)
+        self.call("restore")
+        self.call("restore")
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(self.hooks.exists())
+        self.assertEqual(list(self.home.glob("local-codex-router-*.py")),[])
+        self.assertEqual(self.base.read_bytes(),compiler.BASE.read_bytes())
+
+    def test_upgrade_known_driver_and_recover_original(self):
+        # An inert fixture with a synthetic release digest, confined to this test.
+        script = b"# prior release fixture\n"
+        body = b"previous entry\n"
+        original = f"<!-- codex-profile-v3 {lifecycle.digest(body)} {lifecycle.digest(self.base.read_bytes())} -->\n".encode()+body
+        self.dest.write_bytes(original)
+        with patch.dict(lifecycle.RELEASES, {lifecycle.digest(script): "v3"}), patch.multiple(
+                compiler, HOME=self.home, BASE=self.base, OUT=self.dest):
+            previous = lifecycle.router_files(self.home, script)
+            for path,data in previous.items():
+                path.write_bytes(data)
+            with self.assertRaises(ValueError):
+                compiler.run("enable")
+            compiler.run("deploy")
+        self.assertIn("routing v4",self.hooks.read_text())
+        self.assertTrue(self.dest.read_bytes().startswith(b"<!-- codex-profile-v4 "))
+        self.assertIn("标准流程",self.submit("Java 添加唯一索引"))
+        self.assertEqual(len(list(self.home.glob("local-codex-router-*.py"))),1)
+        backup, = self.home.glob("ruleprofile-backup-*")
+        for path,data in {**previous,self.dest:original}.items():
+            self.assertEqual((backup/path.name).read_bytes(),data)
+        self.assertIn("未知操作", self.call("rollback",False))
+        self.call("deploy")
+        self.call("restore")
+        self.assertFalse(self.hooks.exists())
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.base.read_bytes(),compiler.BASE.read_bytes())
+
+    def test_new_install_and_custom_text_outside_managed_block(self):
+        text = self.base.read_text()
+        block = text[text.index(compiler.START):text.index(compiler.END)+len(compiler.END)]
+        for prefix,suffix in [("", "\n"), ("LOCAL_PREFIX\n", "\nLOCAL_SUFFIX\n")]:
+            with self.subTest(prefix=prefix):
+                original = (prefix + block + suffix).encode()
+                self.base.write_bytes(original)
+                self.call("deploy")
+                body = self.dest.read_text().split("\n", 1)[1]
+                self.assertIn("## 工作约定",body)
+                self.assertIn("产品需求说明书",body)
+                self.assertIn("非工作项目已获默认授权",body)
+                self.assertIn("不自动推送",body)
+                self.assertIn("# 保密与安全",body)
+                self.assertTrue(body.startswith(prefix))
+                self.assertTrue(body.endswith(suffix))
+                self.call("restore")
+                self.assertEqual(self.base.read_bytes(),original)
+
+    def test_mismatched_skill_preserves_installation_and_can_restore(self):
+        self.call("deploy")
+        original = {**lifecycle.active_router(self.home),self.dest:self.dest.read_bytes()}
+        path = self.home/"skills"/"rs-java-12-pipeline"/"SKILL.md"
+        path.write_bytes(path.read_bytes()+b"\nforeign revision\n")
+        for action in ("status", "enable", "deploy"):
+            self.assertIn("rs-java-12-pipeline",self.call(action,False))
+            for target,data in original.items():
+                self.assertEqual(target.read_bytes(),data)
+        self.call("restore")
+        self.assertFalse(self.dest.exists())
+        self.assertTrue(path.read_bytes().endswith(b"foreign revision\n"))
+
+    def test_missing_entry(self):
+        self.call("deploy")
+        self.dest.unlink()
+        self.assertIn("入口缺失",self.submit("你好"))
+        self.call("restore")
+        self.assertFalse(self.hooks.exists())
+        self.assertFalse(any(self.home.glob("local-codex-router-*.py")))
+
+    def test_modified_driver(self):
+        self.call("deploy")
+        driver=next(self.home.glob("local-codex-router-*.py"))
+        driver.write_text("# manual")
+        for action in ("status","deploy","restore"):
+            self.call(action,False)
+        self.assertEqual(driver.read_text(),"# manual")
+        self.assertTrue(self.dest.is_file())
+
+    def test_drift(self):
+        self.call("deploy")
+        self.base.write_bytes(self.base.read_bytes()+b"\nnew user preference")
+        self.assertIn("已更新",self.submit("你好"))
+        self.call("status",False)
+        self.call("deploy")
+        self.assertEqual(self.submit("你好"),"")
+        self.assertIn("new user preference",self.dest.read_text())
+
+    def test_unknown_hook_is_not_merged(self):
+        self.hooks.write_text('{"hooks":{}}')
+        self.call("deploy",False)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.hooks.read_text(),'{"hooks":{}}')
+        self.call("enable")
+        self.call("restore")
+        self.assertEqual(self.hooks.read_text(),'{"hooks":{}}')
+
+    def test_edited_hook_is_preserved(self):
+        self.call("deploy")
+        self.hooks.write_text('{"hooks":{}}')
+        self.call("restore",False)
+        self.assertTrue(self.dest.is_file())
+        self.assertEqual(self.hooks.read_text(),'{"hooks":{}}')
+
+    def test_failure_in_middle(self):
+        files=[self.home/n for n in ["one","two","three"]]
+        old={files[0]:b"previous",files[1]:None,files[2]:None}
+        new={p:b"new" for p in files}
+        files[0].write_bytes(old[files[0]])
+        link=os.link
+        def fail_last(src,dest):
+            if dest==files[2]:raise OSError("injected failure")
+            return link(src,dest)
+        with patch("lifecycle.os.link",side_effect=fail_last):
+            with self.assertRaises(OSError):
+                lifecycle.apply(self.home,old,new)
+        self.assertEqual({p:lifecycle.read(p) for p in files},old)
+
+    def test_concurrent_writer(self):
+        before={self.dest:None}
+        self.dest.write_bytes(b"other")
+        with self.assertRaises(ValueError):
+            lifecycle.apply(self.home,before,{self.dest:b"new"})
+        self.assertEqual(self.dest.read_bytes(),b"other")

@@ -1,0 +1,33 @@
+import tempfile,subprocess,os,hashlib,sys
+from pathlib import Path
+here=Path(__file__).resolve().parent
+root=Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex').expanduser().absolute()
+def snapshot():
+    return {p:hashlib.sha256(p.read_bytes()).hexdigest() for p in [root/'AGENTS.md',*sorted(root.glob('skills/rs-*/SKILL.md'))]}
+before=snapshot()
+with tempfile.TemporaryDirectory() as tmp:
+    d=Path(tmp)
+    base=d/'AGENTS.md'
+    base.write_bytes((root/'AGENTS.md').read_bytes())
+    (d/'skills').symlink_to(root/'skills')
+    out=d/'AGENTS.override.md'
+    def call(enable=True,ok=True):
+        r=subprocess.run([sys.executable,'-B',str(here/'profile.py'),'deploy' if enable else 'restore'],
+                         cwd=d,env=dict(os.environ,HOME=tmp,CODEX_HOME=tmp),capture_output=True,timeout=10)
+        assert (r.returncode==0)==ok,r
+    call(); call()
+    assert (d/'hooks.json').is_file() and len(list(d.glob('local-codex-router-*.py')))==1
+    header,body=out.read_bytes().split(b'\n',1)
+    assert header==f"<!-- codex-profile-v4 {hashlib.sha256(body).hexdigest()} {hashlib.sha256(base.read_bytes()).hexdigest()} -->".encode()
+    assert b'<!-- rulehub:begin -->' not in body
+    assert '## 工作约定' in body.decode() and '## Java 变更' in body.decode()
+    call(False); call(False)
+    assert not (d/'hooks.json').exists() and not any(d.glob('local-codex-router-*.py'))
+    assert not out.exists() and len(list(d.glob('ruleprofile-backup-*/AGENTS.override.md')))==1
+    out.write_text('existing');call(True,False);call(False,False)
+    assert out.read_text()=='existing'
+    out.rename(d/'existing')
+    base.write_bytes(base.read_bytes().replace(b'<!-- rulehub:begin -->',b'<!-- rulehub:begin -->\nchanged'))
+    call(True,False);assert not out.exists()
+assert before==snapshot()
+print('OK',len(before),'original files unchanged')

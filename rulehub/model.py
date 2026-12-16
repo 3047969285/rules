@@ -1,4 +1,5 @@
 """规则源解析与分类"""
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -89,6 +90,16 @@ def load_rules(src):
                 issues.append(("error", rel, "正文为空"))
                 continue
             rules.append(Rule(rid, rel, meta["description"], meta.get("when", ""), flag == "true", globs, body))
+    manifest = os.path.join("00-总纲与清单", "rule-manifest.json")
+    if os.path.isfile(os.path.join(src, manifest)):
+        try:
+            with open(os.path.join(src, manifest), encoding="utf-8") as file:
+                names = json.load(file)["alwaysApply"]
+            actual = sorted(r.id + ".mdc" for r in rules if r.always)
+            if not isinstance(names, list) or sorted(names) != actual:
+                issues.append(("error", manifest, "alwaysApply 清单与规则源不一致，请核对常驻规则"))
+        except (KeyError, ValueError, TypeError):
+            issues.append(("error", manifest, "无法读取 alwaysApply 清单"))
     issues += dangling_refs(rules)
     return rules, issues
 

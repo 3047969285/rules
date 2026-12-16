@@ -7,7 +7,7 @@ import time
 
 from . import enforcers, status, task
 from . import targets as T
-from .cli import ALWAYS_BUDGET, Fatal, always_bytes, plan, resolve_source
+from .cli import ALWAYS_BUDGET, Fatal, always_bytes, plan, resolve_source, upstream_warning
 from .model import load_rules
 
 
@@ -91,6 +91,9 @@ def check_environment(args):
 
 def run(args):
     src, rules, out = check_source(args)
+    warning = upstream_warning(args)
+    if warning:
+        out.append(("warn", warning))
     if rules:
         out += check_targets(args, rules, src)
     return out + check_environment(args)

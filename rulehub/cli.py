@@ -6,7 +6,7 @@ import sys
 
 from . import targets as T
 from . import enforcers, experiment, export, history, launchd, package, status, task
-from .config import read_violations, reviewers, trial_rules
+from .config import config, read_violations, reviewers, trial_rules
 from .importer import ImportFailed, import_file
 from .model import duplicate_lines, fix_source, load_rules
 from .reviewer import render_agents
@@ -24,12 +24,29 @@ class Fatal(Exception):
 
 
 def resolve_source(arg):
-    explicit = arg or os.environ.get("RULEHUB_SOURCE")
+    explicit = arg or os.environ.get("RULEHUB_SOURCE") or config().get("source")
+    if explicit and not isinstance(explicit, str):
+        raise Fatal("规则源路径必须是字符串")
     candidates = [explicit] if explicit else CANDIDATES
     for cand in candidates:
         if os.path.isdir(os.path.expanduser(cand)):
             return os.path.expanduser(cand)
     raise Fatal("找不到规则源目录 已有规则保持不变")
+
+
+def upstream_warning(args):
+    """本机已指定独立工作副本时，提示合并上游变化，绝不回写上游。"""
+    settings = config()
+    upstream = settings.get("upstream")
+    if args.source or os.environ.get("RULEHUB_SOURCE") or not settings.get("source") or not upstream:
+        return ""
+    try:
+        path = os.path.expanduser(upstream)
+        if os.path.isdir(path) and history.digest(path) == settings.get("upstream_digest"):
+            return ""
+    except (OSError, TypeError):
+        pass
+    return "上游规则有变化或无法读取，请与本机规则源核对后再更新基线。"
 
 
 def load(args):
@@ -68,6 +85,12 @@ def always_bytes(rules):
 
 def cmd_sync(args):
     rules, _ = load(args)
+    warning = upstream_warning(args)
+    if warning:
+        if args.hook:
+            print(json.dumps({"systemMessage": warning}, ensure_ascii=False))
+        else:
+            print(warning, file=sys.stderr)
     if not args.dry_run:
         try:
             history.snapshot(resolve_source(args.source), args.home)
@@ -108,6 +131,12 @@ def cmd_check(args):
         problems += [f"{rel}: {m}" for rel, c in files.items() for m in T.validate(rel, c)]
     if block:
         problems += T.agents_drift(*block)
+        for rel in T.render_codex(rules):
+            if os.path.isfile(os.path.join(os.path.expanduser(args.home), ".agents", rel)):
+                problems.append(f"发现与 Codex 重名的技能 .agents/{rel}，请核对并归档重复来源")
+    warning = upstream_warning(args)
+    if warning:
+        problems.append(warning)
     problems += [f"{f}: {m}" for lv, f, m in issues if lv == "warn"]
     if always_bytes(rules) > ALWAYS_BUDGET:
         problems.append(f"常驻规则正文 {always_bytes(rules)} 字节 超过硬上限 {ALWAYS_BUDGET} 加一条先删一条")
@@ -185,33 +214,41 @@ def cmd_violations(args):
 
 def cmd_task(args):
     proj = task.project_root(os.path.abspath(args.project))
-    if args.action in ("new", "skip") or args.action != "status":
-        if not proj:
-            raise Fatal(f"{os.path.abspath(args.project)} 不在 Maven 或 Gradle 工程里")
+    if args.action != "status" and not proj:
+        raise Fatal(f"{os.path.abspath(args.project)} 不在 Maven 或 Gradle 工程里")
     if args.action == "new":
         if not args.name or not args.level:
             raise Fatal("task new 需要 --name 和 --level（小 或 标准）以及 --reason")
         path = task.new_task(proj, args.name, args.level, args.reason)
         print(f"已建任务 {path}\n产物模板已生成在该目录（固态，不进项目仓库）。下一步: 写 prd.md，然后 rulehub task review prd")
         return 0
+    session_id = args.session_id
+    if session_id is None:
+        session_id = os.getenv("RULEHUB_SESSION_ID") or os.getenv("CODEX_THREAD_ID") or os.getenv("CLAUDE_CODE_SESSION_ID")
     if args.action == "skip":
-        print(f"已记录并跳过流水线 {task.skip_task(proj, args.reason)}")
+        path = task.skip_task(proj, args.reason, session_id)
+        print(f"仅本会话临时跳过流水线，最长一小时，用 rulehub task end-skip 提前结束。记录 {path}")
         return 0
-    current = task.active_task(proj) if proj and task.root_available() else None
+    if args.action == "end-skip":
+        print(f"已结束当前会话的跳过授权 {task.end_skip(proj, session_id)}")
+        return 0
+    current = task.active_task(proj, session_id) if proj and task.root_available() else None
     if args.action == "status":
         print("\n".join(task.status_lines(current)) if current else "没有进行中的任务")
         return 0
     if not current:
         raise Fatal("没有进行中的任务，先 rulehub task new")
+    if task.load_state(current)["level"] == "跳过":
+        raise Fatal("当前会话临时跳过流水线，没有阶段可推进，可直接创建普通任务")
     if args.action in ("review", "advance") and not args.stage:
         raise Fatal(f"task {args.action} 需要阶段名: prd、api、tests、impl、final")
     if args.action == "review":
-        rec = task.review(current, args.stage)
+        rec = task.review(current, args.stage, allow_external=args.allow_external, local=args.local_verdict, note=args.note)
         print(f"{args.stage} 评审: {rec['verdict']}（{rec['model']}）")
         for f in rec["findings"]:
             print(f"- [{f.get('rule', '')}] {f['evidence']}")
         if rec["verdict"] == "unavailable":
-            print(f"复核员没有给出有效结果: {rec.get('error') or '无输出'}\n常见原因: 在沙箱里运行时没有放行到 api.anthropic.com 的网络；或复核命令超时。可重试，或在沙箱外运行这条命令")
+            print(f"复核员没有给出有效结果，{rec.get('error') or '无输出'}。请改用本地独立复核或核查评审配置。")
         return 0 if rec["verdict"] in ("pass", "skipped") else 1
     if args.action == "advance":
         state = task.advance(current, args.stage)
@@ -366,13 +403,18 @@ def main(argv=None):
     rs.set_defaults(fn=cmd_restore)
     sub.add_parser("doctor").set_defaults(fn=cmd_doctor)
     tk = sub.add_parser("task")
-    tk.add_argument("action", choices=["new", "skip", "status", "review", "advance", "red", "green"])
+    tk.add_argument("action", choices=["new", "skip", "end-skip", "status", "review", "advance", "red", "green"])
     tk.add_argument("stage", nargs="?")
     tk.add_argument("--project", default=".")
+    tk.add_argument("--session-id", help="仅当前会话跳过，默认读取 RULEHUB_SESSION_ID、CODEX_THREAD_ID 或 CLAUDE_CODE_SESSION_ID")
     tk.add_argument("--name")
     tk.add_argument("--level")
     tk.add_argument("--reason", default="")
     tk.add_argument("--cmd")
+    mode = tk.add_mutually_exclusive_group()
+    mode.add_argument("--allow-external", action="store_true", help="仅在用户明确同意本阶段发送脱敏材料时使用")
+    mode.add_argument("--local-verdict", choices=("pass", "fail"), help="记录本地独立评审结论，需附 --note")
+    tk.add_argument("--note", default="")
     tk.set_defaults(fn=cmd_task)
     en = sub.add_parser("enforcement")
     en.add_argument("--strict", action="store_true")

@@ -1,0 +1,118 @@
+"""Local Codex file operations. No editing of plugin caches, trust records, or shared config."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import tempfile
+
+
+V3_DRIVER = "fd64a00ea853e3b094c64a98e8c8453cd552522407e74d3bbd057b5a2acf680f"
+V4_ORIGINAL_DRIVER = "4a18f4b7b8ba18c3237ea3710c02dac7e7ca02b5dda81a31fd16b8d00cf197b5"
+V4_DRIVER = "55e8cec7c901c41811d6e9e22a821de65440bd3821e1388055783c0ffe74eb59"
+RELEASES = {V3_DRIVER: "v3", V4_ORIGINAL_DRIVER: "v4", V4_DRIVER: "v4"}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read(path):
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("拒绝修改链接或非普通文件 " + str(path))
+    return path.read_bytes() if path.exists() else None
+
+
+def router_files(home, script):
+    stamp = digest(script)
+    version = RELEASES.get(stamp)
+    if not version:
+        raise ValueError("路由脚本未通过版本核验，未写入")
+    driver = home / ("local-codex-router-" + stamp[:16] + ".py")
+    handler = {"type": "command", "command": "/usr/bin/python3 -I -B " + shlex.quote(str(driver)), "timeout": 5}
+    config = {"description": "Local Codex routing " + version, "hooks": {"UserPromptSubmit": [{"hooks": [handler]}]}}
+    return {driver: script, home / "hooks.json": (json.dumps(config, ensure_ascii=False, indent=2)+"\n").encode()}
+
+
+def active_router(home):
+    """Recognize only our exact generated pair, never arbitrary user commands."""
+    hook = home / "hooks.json"
+    raw = read(hook)
+    drivers = list(home.glob("local-codex-router-*.py"))
+    if raw is None and not drivers:
+        return {}
+    if len(drivers)>1 or (drivers and raw is None):
+        raise ValueError("路由脚本重复或缺少 hooks.json，保留现场，请检查")
+    for path in drivers:
+        data = read(path)
+        if data is not None:
+            expected = router_files(home, data)
+            if path in expected and raw == expected[hook]:
+                return expected
+    raise ValueError("存在其他 hooks.json 或手工修改，本工具不覆盖。可单独使用精简入口。")
+
+
+def stage(target, content):
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
+        try:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            Path(f.name).unlink()
+            raise
+        return Path(f.name)
+
+
+def apply(home, before, desired):
+    """Only publish fully written files. Retain originals and roll back completed steps on failure."""
+    changes = [p for p in desired if before[p] != desired[p]]
+    if not changes:
+        return
+    pending, saved, done = {}, {}, []
+    folder = None
+    try:
+        for p in changes:
+            if desired[p] is not None:
+                pending[p] = stage(p, desired[p])
+        if any(read(p) != data for p, data in before.items()):
+            raise ValueError("检查期间文件变化，已停止")
+        for p in changes:
+            if read(p) != before[p]:
+                raise ValueError("文件已被其他程序修改")
+            if before[p] is not None:
+                if folder is None:
+                    folder = Path(tempfile.mkdtemp(prefix="ruleprofile-backup-", dir=home))
+                    print("上一个版本保存在", folder)
+                backup = folder / p.name
+                p.rename(backup)
+                saved[p] = backup
+                if read(backup) != before[p]:
+                    raise ValueError("归档内容变化，已停止")
+            if p in pending:
+                os.link(pending[p], p)
+                done.append(p)
+        if any(read(p) != data for p, data in desired.items()):
+            raise ValueError("切换后校验失败")
+    except BaseException:
+        # Never remove a concurrent writer's file, even if its text matches.
+        for p in reversed(done):
+            if not p.is_symlink() and p.exists() and os.path.samefile(p, pending[p]):
+                p.unlink()
+        for p, backup in saved.items():
+            if not os.path.lexists(p):
+                os.link(backup, p)
+        raise
+    finally:
+        for tmp in pending.values():
+            tmp.unlink(missing_ok=True)
+
+
+def locked(home, operation):
+    fd = os.open(home, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return operation()
+    finally:
+        os.close(fd)

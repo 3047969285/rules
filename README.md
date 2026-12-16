@@ -1,13 +1,35 @@
 # rule-hub
 
-Codex、Claude、Cursor共用规则体系插件。
+一份规则源生成 Codex、Claude Code 和 Cursor 的规则文件。主目录提供同步、检查、离线打包、Java 流程和本地复核工具。macOS 版 Codex 可以另用 `codex-profile/` 启用 V4 分层入口。
 
-单一规则源（`.mdc`）生成 Claude Code、Codex、Cursor 各自能稳定识别的格式，并在写入前后校验。会话启动自动同步，附带 Java 守卫、规则路由和结束前编译闸门三个 hook。
+## 在临时目录验收
 
-安装：`claude plugin marketplace add <本目录>`，再 `claude plugin install rule-hub@rule-hub`。命令与格式见 `docs/API.md`，需求见 `docs/PRD.md`，测试用 `python3 -m unittest discover -s tests`。
+在仓库根目录执行以下命令。临时目录内的规则和模拟用户目录均可在验收后移除。
 
-需要离线分发或跨平台安装时，可运行 `rulehub package <输出目录>`，从同一份 `.mdc` 规则源生成 `Mac/`、`Windows/` 两个目录，各含 `codex/`、`Claude/`、`cursor/` 对应规则包。输出目录必须位于规则源之外；用 `--check` 校验，用 `--dry-run` 预览。
+```sh
+sandbox="$(mktemp -d)"
+python3 -B -m unittest discover -s tests
+python3 -B bin/rulehub --source rules-source --home "$sandbox" sync
+python3 -B bin/rulehub --source rules-source --home "$sandbox" check
+python3 -B bin/rulehub --source rules-source package "$sandbox/packages"
+python3 -B bin/rulehub --source rules-source package "$sandbox/packages" --check
+```
 
-## 规则原文
+macOS 安装 Codex CLI 后，可以继续在上面的临时目录中验证 V4。验收脚本检查新装、升级、恢复、规则漂移和 Codex 实际组装的提示内容。
 
-`rules-source/` 是规则原文的公开副本，由 `rulehub export rules-source` 从本机规则源生成：项目名已通用化，导出时扫描凭证，扫到就拒绝。`extra/` 下是规则源之外的附加文件（Claude 适配层、Cursor 粘贴稿）。请改规则源后重新导出，不要手改这个目录：`rulehub export rules-source --extra ~/.claude/rules/personal-rules.md --extra ~/.claude/rule-system/USER-RULES-NO-FIGHT-PASTE.txt`。
+```sh
+CODEX_HOME="$sandbox/.codex" /usr/bin/python3 -B codex-profile/profile.py deploy
+CODEX_HOME="$sandbox/.codex" ./codex-profile/验收Codex规则.command
+```
+
+## 使用与升级
+
+- 先阅读 [需求说明](docs/PRD.md) 和 [命令与格式](docs/API.md)。配置个人规则源后运行 `rulehub sync --dry-run`，核对范围再执行 `rulehub sync` 和 `rulehub check`。Claude Code 可先用 `claude plugin marketplace add <本目录>` 注册，再执行 `claude plugin install rule-hub@rule-hub`。
+- 会话同步、提示路由、Java 检查、密钥检查、阶段检查、编译与证据核验由客户端按事件触发。验证客户端启用、信任和匹配情况后再判断实际覆盖范围。默认本地复核，外部复核需要单次明确授权。
+- V4 只接管已核验的受管区和路由，保留用户自己的前后文。同步同版规则后运行 `codex-profile/启用Codex分层规则.command`，在 Codex 设置中核对本地 V4 路由，只保留一个提示路由，复查其他检查项。新开会话后运行 `codex-profile/检查Codex规则.command`。运行 `codex-profile/恢复原始规则.command` 可切回完整入口。分册发生变化时先复核规则和摘要。
+- `rulehub package <输出目录>` 生成 Mac、Windows 两个平台各三套规则包。输出目录须在规则源之外，支持 `--check` 和 `--dry-run`。Windows 个人仓库另有 PowerShell 同步入口。
+- 个人非工作项目通过规定验证和保密检查后，按用户授权只推送本次变更，核对远端后再清理已确认被替代的旧件。工作项目不自动推送。此约定用于任务交付，不会遍历或发布其他仓库。
+
+## 维护规则原文
+
+`rules-source/` 是公开分发副本。维护者先修改本机规则源，再从仓库根目录运行 `rulehub export rules-source --extra ~/.claude/rules/personal-rules.md --extra ~/.claude/rule-system/USER-RULES-NO-FIGHT-PASTE.txt`。项目别名只在本机 `export_renames` 配置。发布前还需人工检查项目材料、个人信息和提交范围。

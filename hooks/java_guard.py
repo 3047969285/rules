@@ -5,7 +5,7 @@ import os
 import re
 import sys
 
-from _cfg import enabled, in_scope, log_violation, new_text, trial
+from _cfg import changes, enabled, in_scope, log_violation, new_text, trial
 from rulehub.task import tests_allowed
 
 PUNCT = re.compile(r"[，。、；：！？（）《》“”‘’,.;:!?()\[\]{}\"'`*\-]")
@@ -110,12 +110,7 @@ def scan_java(lines):
     return sorted(out, key=lambda x: int(x.split(":")[0]))
 
 
-def decide(decision, reason):
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
-                                              "permissionDecisionReason": reason}}, ensure_ascii=False))
-
-
-def pre(path, tool_input):
+def pre(path, tool_input, session_id=""):
     norm = path.replace("\\", "/")
     base = os.path.basename(norm)
     text = new_text(tool_input)
@@ -128,19 +123,18 @@ def pre(path, tool_input):
         log_issues("java_guard", violations)
         enforced = [v for v in violations if not trial(rule_of(v))]
         if enforced:
-            decide("deny", "写入前检查未通过（行号相对本次写入的内容）:\n" + "\n".join(enforced[:10]) + "\n请按规则改正后重新写入")
-            return
+            return ("deny", "写入前检查未通过（行号相对本次写入的内容）:\n" + "\n".join(enforced[:10]) + "\n请按规则改正后重新写入")
     reasons = []
-    if ("/src/test/" in norm or re.search(r"(Test|Tests|IT)\.java$", base)) and not tests_allowed(path):
+    if ("/src/test/" in norm or re.search(r"(Test|Tests|IT)\.java$", base)) and not tests_allowed(path, session_id):
         log_violation("java_guard", "java-11-artifact-boundary", "写测试文件前询问")
         if not trial("java-11-artifact-boundary"):
-            reasons.append("测试文件：规则 java-11 默认禁止，除非用户本轮明确要求写测试")
+            reasons.append("测试文件：请核对 java-12 阶段与必要测试授权")
     if re.search(r"\.ya?ml$", base) and not os.path.exists(path) and project_root(path):
         log_violation("java_guard", "java-10-config-boundary", "新建 yml 前询问")
         if not trial("java-10-config-boundary"):
             reasons.append("新建 yml：规则 java-10 默认禁止新增 yml 文件")
     if reasons:
-        decide("ask", "；".join(reasons))
+        return ("ask", "；".join(reasons))
 
 
 def post(path):
@@ -158,21 +152,36 @@ def post(path):
         issues = [i for i in issues if not trial(rule_of(i))]
     if issues:
         msg = f"Java 规则体系扫描 {os.path.basename(path)} 发现疑似违规（启发式 请核对后修复）:\n" + "\n".join(issues[:20])
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}, ensure_ascii=False))
+        return msg
 
 
 def main():
     if not enabled("java_guard"):
         return
     data = json.load(sys.stdin)
-    tool_input = data.get("tool_input") or {}
-    path = tool_input.get("file_path", "")
-    if not path or not in_scope(path):
+    before = data.get("hook_event_name") == "PreToolUse"
+    results = []
+    for inp in changes(data):
+        path = inp.get("file_path", "")
+        if not path or not in_scope(path):
+            continue
+        if before:
+            result = pre(path, inp, data.get("session_id", ""))
+        elif path.endswith((".java", ".xml")) and os.path.isfile(path):
+            result = post(path)
+        else:
+            continue
+        if result:
+            results.append(result)
+    if not results:
         return
-    if data.get("hook_event_name") == "PreToolUse":
-        pre(path, tool_input)
-    elif path.endswith((".java", ".xml")):
-        post(path)
+    if before:
+        decision = "deny" if any(d == "deny" for d, _ in results) else "ask"
+        out = {"hookEventName": "PreToolUse", "permissionDecision": decision,
+               "permissionDecisionReason": "\n".join(reason for _, reason in results[:10])}
+    else:
+        out = {"hookEventName": "PostToolUse", "additionalContext": "\n".join(results[:10])}
+    print(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
 
 
 main()

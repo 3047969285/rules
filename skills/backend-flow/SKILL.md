@@ -1,32 +1,32 @@
 ---
 name: backend-flow
-description: Java 后端开发任务一开始就使用。先判断难度，再按需求、接口、测试、实现、终审的流水线推进，每阶段由子代理完成并由只读评审员评审，文档存固态 DevDocs
+description: 实际变更 Java、Spring 或 MyBatis 工程时使用，按风险判级，管理阶段产物、独立评审和验证
 ---
 
-规则见 java-12-pipeline。你是编排者和裁决者，不亲手写各阶段产物。`rulehub` 命令在 PATH 里，没有时用 `python3 "${CLAUDE_PLUGIN_ROOT}/bin/rulehub"`。
+先读 `java-12-pipeline` 全文，判级、测试与阶段顺序以该分册为准。只读分析不建任务、不写文件。路由提示和文件扩展名不授予修改权限。命令入口为 `rulehub`，也可在仓库根目录用 `python3 bin/rulehub`，或在已设置插件目录的环境用 `python3 "${CLAUDE_PLUGIN_ROOT}/bin/rulehub"`。
 
-## 1. 判断难度，并对用户说出判断和理由
-- **极简**：单文件、不涉及接口、数据、事务，改动很小。直接改，不建任务。
-- **小**：单模块，不新增接口或表。流程：需求、测试、实现、终审。
-- **标准**：新增或改动接口、跨模块、数据库、事务或并发、对外对接。流程：需求、接口、测试、实现、终审。
-- 用户明确说「直接做」：`rulehub task skip --project <项目目录> --reason "<用户原话>"`。
-- 拿不准就往高一档判；机器也会在你改到第二个源文件时拦下。
+## 判级与授权
 
-## 2. 建任务（小和标准）
-`rulehub task new --project <项目目录> --name <任务名> --level 小|标准 --reason "<难度理由>"`，会在固态 DevDocs 下生成任务目录和产物模板。
-标准难度先按 java-plan 出四方案让用户选，选完再继续。
+说明等级和理由，范围变化时重新判断。按产品需求说明书、接口文档、测试组织工作，无接口标明“不适用”。
 
-## 3. 逐阶段推进，每阶段都是同一套动作
-调用对应子代理（传入任务目录、项目目录、用户原话）→ `rulehub task review <阶段>` → 通过后 `rulehub task advance <阶段>`。评审不通过：把意见交回子代理改，再评审。评审意见由你裁决，认为不属实就在回复里写明理由并请用户定夺，不要绕过命令。
+- **标准**涉及接口、数据库或 SQL 行为、事务、并发、跨模块或外部对接，单文件也适用。先用 `java-plan` 确认方案，依次推进 `prd → api → tests → impl → final`。
+- **极简**仅限单文件微调，不碰数据且无标准风险。简短说明后直接改，默认只执行 `mvn compile` 或等效构建，不建任务，不新增测试或过程文件。
+- **小型**为其余单模块改动，命令行等级用 `小`。依次推进 `prd → tests → impl → final`。
 
-| 阶段 | 子代理 | 额外要求 |
-|---|---|---|
-| prd | rule-hub:backend-prd-writer | 待确认点里有会改变结果的未知项，先问用户 |
-| api（标准） | rule-hub:backend-api-designer | 文件清单要最小 |
-| tests | rule-hub:backend-test-writer | 测试写完后 `rulehub task red --cmd "<测试命令>"`，必须因缺少实现而失败 |
-| impl | rule-hub:backend-implementer | 完成后 `rulehub task green --cmd "<全套测试命令>"`，并确认 mvn compile 0 错误 |
-| final | 你 | review final 前，再用 rule-hub:rule-reviewer 复核一次 |
+用户明确要求直接做且需要跳过阶段时，用 `rulehub task skip --reason "<脱敏原因>"`，结束后立即 `rulehub task end-skip`。两次命令使用同一项目和会话，必要时加 `--project <项目目录>` 与 `--session-id <当前会话标识>`。跳过最长一小时，不能覆盖普通任务，不能免除判级、保密和验证。
 
-## 4. 收尾
-`rulehub task advance final` 后，向用户汇报任务目录路径、各阶段评审结论、测试结果。
-机器闸门拒绝你写文件时，按提示补做前一步，不要尝试绕过。
+## 建立与推进任务
+
+在对应工程执行 `rulehub task new --name "<任务名>" --level 标准 --reason "<判级理由>"`。小型将等级换为 `小`。过程文档存入 DevDocs，必要的回归测试放入工程。按授权与依赖分工，不强制并行。
+
+| 阶段 | 交付与验证 |
+|---|---|
+| prd | 填写 `prd.md`，只追问无法核实且改变结果的问题 |
+| api | 标准任务填写 `api.md`，列出最小文件清单、事务和异常行为。无接口说明不适用及原因 |
+| tests | 填写 `test-plan.md`，小型覆盖正常、边界、异常，标准另覆盖权限、并发、幂等、数据一致性、安全、性能。用 `rulehub task red --cmd "<测试命令>"` 确认因目标行为缺失而失败 |
+| impl | 实现后在相应工程执行 `rulehub task green --cmd "<全套测试命令>"`，单独核对最后一次改动后的编译结果 |
+| final | 对照需求、差异、测试记录和兼容性做终审，修复后重新验证 |
+
+每阶段先独立只读复核，再用 `rulehub task review <阶段> --local-verdict pass --note "<脱敏依据>"` 记录真实通过结论。未通过时用 `fail`，修复后重新复核。禁止代签或把跳过评审说成通过。仅在用户对本阶段的材料外发明确授权后，才可改用 `rulehub task review <阶段> --allow-external`。逐次核对材料范围，外部评审不替代本地源码检查。
+
+通过后执行 `rulehub task advance <阶段>`。若受阻，按 `rulehub task status` 补齐缺项。完成后汇报实际改动、验证结果和未验证范围。

@@ -44,8 +44,14 @@ def scan(text, config_file=False):
     return hard, soft
 
 
+PRIVATE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
+FIELD = re.compile(r"""(?i)(?<![\w])(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|token|authorization|cookie)\b["']?\s*[:=]\s*(?:"[^"\n]*"|'[^'\n]*'|[^,;\n]+)""")
+ADDRESS = re.compile(r"(?i)\b(?:[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\d{1,3}\.){3}\d{1,3}|1[3-9]\d{9})\b|(?:/Users/|/home/|[A-Za-z]:[\\/]Users[\\/])[^/\\\s]+")
+CONNECTION = re.compile(r"(?i)\b(?:jdbc:)?[a-z][a-z0-9+.-]*://[^\s'\"<>]+|\bbearer\s+[\w.+/=-]+")
+
+
 def redact(text):
-    """把固定格式令牌替换掉 用于把内容交给别的模型之前"""
-    for _, rx in HARD:
+    """复核材料发送前按整段清洗，避免仅遮挡私钥标题或被截断的凭证。"""
+    for rx in (PRIVATE, CONNECTION, FIELD, ADDRESS, *(pattern for _, pattern in HARD)):
         text = rx.sub("[已脱敏]", text)
     return text

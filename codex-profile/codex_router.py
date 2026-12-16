@@ -1,0 +1,112 @@
+"""Codex UserPromptSubmit. Hints only. No shell, network, prompt storage or authorization."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+# Match domain plus intent. A file suffix or a mention of another person is not an instruction.
+JAVA = re.compile(r'(?<![a-z])java(?![a-z])|\.java(?![a-z0-9_])|(?<![a-z])(?:spring(?:[ -]?boot)?|mybatis|maven)(?![a-z])|pom\.xml|mapper\s*xml|[a-z0-9_]+mapper\.(?:xml|java)(?![a-z])', re.I)
+READ = re.compile(r'只(?:看|读|查|审|分析|解释|评审|讨论|给方案|提建议|说原因)|(?:不(?:要|用|能)?|别|禁止|暂缓|无需|先不)(?:直接|实际|帮我|再|做任何)?(?:动|改|写|修|做|实现|提交|执行|落地|开发|优化|重构|新增|添加|调整|替换|删除|迁移|更新|接入|拆分|补|增加)|先(?:评审|审查|分析)|read[ -]?only|(?:do not|don.t|without|no)\s+(?:any\s+)?(?:chang|edit|modif|writ|implement|fix|add|refactor|remov|updat|delet|replac)|\breview\b', re.I)
+CHANGE = re.compile(r'修复|修一下|改成|修改|改造|新增|开发|实现|加个|增加|写个|写一个|重构|优化|改一下|更新|补齐|补充|\b(?:fix|implement|refactor|add|update)\b', re.I)
+QUESTION = re.compile(r'怎么|为什么|如何|是否|能否|需不需要|什么是|区别|原理|\b(?:how|why|should|explain)\b', re.I)
+RISK = re.compile(r'接口|事务|并发|幂等|跨模块|数据库|外部对接|表结构|(?<![a-z])api(?![a-z])|transaction', re.I)
+SQL = re.compile(r'(?<![a-z0-9_])sql(?![a-z0-9_]|(?:\s*的)?\s*(?:日志|注释))', re.I)
+MAPPING = re.compile(r'mapper|mybatis', re.I)
+QUERY = re.compile(r'查询|联表|过滤条件|空值条件|增删改查|批量(?:更新|写入|删除|插入)|(?<![a-z])(?:select|insert|delete|join)(?![a-z])', re.I)
+LOOK = r'(?:看看|瞅瞅|[看瞅]一[下眼]|看一看)'
+RULE_ACTION = rf'(?:{LOOK}|优化|调整|修改|维护|更新|评审|检查|重构|修复|完善|分析|评估|审查|核对)'
+RULE_TOPIC = r'(?:规则体系|规则架构|rule-hub|AGENTS(?:\.override)?\.md|Codex\s*规则)'
+RULE = re.compile(rf'{RULE_ACTION}.{{0,20}}{RULE_TOPIC}|{RULE_TOPIC}.{{0,20}}{RULE_ACTION}', re.I)
+AUDIT = re.compile(r'(?:审计|核验|核对|检查).{0,15}(?:来源|证据|引用|模板)', re.I)
+
+
+# Pasted examples and quotations are evidence, not user intent.
+QUOTED = re.compile(r'(?ms)^[ \t]*>[^\n]*|~~~.*?(?:~~~|\Z)|```.*?(?:```|\Z)|“[^”]*”|「[^」]*」')
+PLAN = re.compile(r'只.{0,4}(?:建议|思路|方案|评估|审阅|诊断|原因)|(?:先|暂时)?(?:不要|不用|别|无需|禁止|不允许).{0,6}(?:更改|变更|操作|动手|落盘|编辑|改动|改|写)|仅供|能不能|可不可以|可行吗|建议吗|有必要|该不该|要不要|评估|评审|讲解|分析一下|解释|举例|翻译|\b(?:evaluate|describe|assess|plan only|can we)\b', re.I)
+INTENT = re.compile(r'帮我(?:改|修)|(?:把|将).{1,40}(?:改为|换成|改掉)|补上|添加|删除|迁移|接入|修好|去掉|拆分|调整|替换|\b(?:migrate|remove|rename|replace|delete)\b', re.I)
+HIGH = re.compile(r'跨服务|锁竞争|唯一索引|加锁|死锁|隔离级别|索引变更|建表|改表|异步|多线程|线程池|乐观锁|分布式锁|\b(?:schema|concurrency|database|deadlock)\b', re.I)
+
+
+# Only separate a complete, narrow prohibition. Ambiguous or combined limits stay intact.
+LIMIT = re.compile(r'(?:不要|别|不允许|禁止|不)(?:提交|推送|发布|上线|(?:修改|改|动|写)\s*(?:数据库|表结构|文档|前端|配置文件|sql))(?=\s*(?:[，,。；;！!]|$))', re.I)
+# Match only the lead-in so that the subject and any read-only limits remain visible.
+SEQUENCE = re.compile(rf'(?:先(?:帮我)?(?:分析|{LOOK}|定位)|(?<!只)帮我{LOOK})(?=[^，,。？！!?；;\n]{{0,50}}[，,\s]*(?:再|然后)(?:帮我)?(?:修改|修复|实现|开发|重构|优化))')
+INQUIRY = re.compile(rf'(?<!再)(?<!然后){LOOK}|只帮我看|(?:仅|只)(?:出|做|给|提供)(?:设计|分析|评估|建议|方案)|风险有哪些|有问题吗|影响哪些|有没有(?:问题|影响|风险|隐患)|会不会(?:有)?影响|有(?:什么|哪些)影响|有影响吗')
+
+
+def route(prompt):
+    # A truncated request can lose a final read-only constraint. Defer to the full conversation.
+    if len(prompt) > 8192:
+        return ''
+    text = QUOTED.sub(' ', prompt).strip()
+    if RULE.search(text):
+        return '规则维护：先查 rs-00-rule-index，区分规则源、生成物和实际加载结果，遵守原请求的只读限制。'
+    if AUDIT.search(text):
+        return '证据核对：按 rs-reasoning-integrity 区分原始材料与推断。'
+    if not JAVA.search(text):
+        return ''
+    # Domain recognition alone is never authorization. Keep constraints in the original prompt.
+    text, limits = LIMIT.subn(" ",text)
+    text = SEQUENCE.sub("",text)
+    if PLAN.search(text) or INQUIRY.search(text):
+        return 'Java 分析：按用户限定范围评估。'
+    mutation = (CHANGE.search(text) or INTENT.search(text)) and not (READ.search(text) or QUESTION.search(text))
+    if not mutation:
+        if READ.search(text) or re.search(r'排查|审查|评审|报错|定位|失败|错误|review', text, re.I):
+            return 'Java 分析：核对调用链，遵守只读限制。'
+        return ''
+    parts = ['Java 变更：按 rs-java-12-pipeline 判级。']
+    if limits:
+        parts.append('仅在授权范围内修改，保留明确限制。')
+    mapping, sql = MAPPING.search(text), SQL.search(text)
+    if RISK.search(text) or HIGH.search(text) or sql or (mapping and QUERY.search(text)):
+        parts.append('标准流程核查兼容、异常和回滚。')
+    if mapping or sql or re.search(r'数据库|表结构', text):
+        parts.append('映射查 03-mapper-xml，核对绑定与条件。')
+    if re.search(r'配置|\.ya?ml\b', text, re.I):
+        parts.append('落配置前查 10-config-boundary。')
+    if re.search(r'日志|凭证|鉴权|权限|异常', text):
+        parts.append('查 06-error-log-security，核对权限及脱敏。')
+    return ''.join(parts)
+
+
+def drift(home):
+    try:
+        path = home/'AGENTS.override.md'
+        if not path.is_file() or path.is_symlink():
+            return 'Codex 分层入口缺失或为链接，请检查规则状态。'
+        override = path.read_bytes()
+        line, _, body = override.partition(b'\n')
+        match = re.fullmatch(rb'<!-- codex-profile-v4 ([0-9a-f]{64}) ([0-9a-f]{64}) -->', line)
+        if not match:
+            return 'Codex 分层入口已替换，请检查规则状态。'
+        if hashlib.sha256(body).hexdigest().encode() != match[1]:
+            return 'Codex 覆盖规则已被手动更改，请先检查差异。'
+        if hashlib.sha256((home/'AGENTS.md').read_bytes()).hexdigest().encode() != match[2]:
+            return 'Codex 原始规则已更新。先核对 AGENTS.md 的变更，避免遗漏新增约束。'
+    except OSError:
+        return '无法验证 Codex 原始规则，请检查规则状态。'
+    return ''
+
+
+def main():
+    try:
+        data = json.load(sys.stdin)
+        if not isinstance(data, dict) or data.get('hook_event_name') != 'UserPromptSubmit':
+            return
+        prompt = data.get('prompt')
+        if not isinstance(prompt, str):
+            return
+        home = Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex').expanduser()
+        msg = drift(home) or route(prompt)
+        if msg:
+            print(json.dumps({'hookSpecificOutput': {'hookEventName':'UserPromptSubmit',
+                                                      'additionalContext':msg}}, ensure_ascii=False))
+    except (ValueError, OSError, RecursionError):
+        return
+
+
+if __name__ == '__main__':
+    main()

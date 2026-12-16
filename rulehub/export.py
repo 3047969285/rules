@@ -1,8 +1,11 @@
 """把规则源导出成可公开的副本：项目名通用化，扫到凭证就拒绝 导出目录由本工具独占"""
+import json
 import os
 import shutil
 import sys
 import tempfile
+
+from .config import config
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
 from _secrets import scan  # noqa: E402
@@ -10,7 +13,6 @@ from _secrets import scan  # noqa: E402
 MARKER = ".exported-by-rulehub"
 EXTENSIONS = (".mdc", ".json", ".md")
 EXTRA_EXTENSIONS = EXTENSIONS + (".txt",)
-RENAMES = (("PlagiarismChecking-server", "example-project"), ("黄岛", "项目"), ("huangdao", "example"))
 
 
 class ExportError(Exception):
@@ -18,7 +20,11 @@ class ExportError(Exception):
 
 
 def generalize(text):
-    for old, new in RENAMES:
+    aliases = config().get("export_renames", {})
+    if not isinstance(aliases, dict) or not all(
+            key and isinstance(value, str) and value for key, value in aliases.items()):
+        raise ExportError("请检查本机 export_renames 映射")
+    for old, new in sorted(aliases.items(), key=lambda pair: -len(pair[0])):
         text = text.replace(old, new)
     return text
 
@@ -52,6 +58,22 @@ def collect_extras(paths):
     return out
 
 
+def check_project_rules(files):
+    for path, text in files.items():
+        if os.path.basename(path) != "rule-manifest.json":
+            continue
+        try:
+            manifest = json.loads(text)
+            projects = manifest.get("projectRules", [])
+            if isinstance(projects, list) and all(
+                    isinstance(item, dict) and item.get("root") == "**/example-project"
+                    for item in projects):
+                continue
+        except (ValueError, AttributeError):
+            pass
+        raise ExportError("项目路由清单未通用化或格式异常，请检查本机 export_renames，未导出")
+
+
 def check_secrets(files):
     """凭证只报文件、行号和类型 不输出任何值或前缀"""
     problems = []
@@ -73,6 +95,7 @@ def export(src, out, extras=()):
     files.update(collect_extras(extras))
     if not files:
         raise ExportError("规则源里没有可导出的文件")
+    check_project_rules(files)
     check_secrets(files)
     prepare_out(out)
     parent = os.path.dirname(os.path.abspath(out))

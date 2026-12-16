@@ -1,0 +1,148 @@
+"""Codex-only profile compiler. Original AGENTS.md, skill files and trust records stay untouched."""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from lifecycle import V4_DRIVER, active_router, apply, digest, locked, read, router_files
+
+HERE = Path(__file__).resolve().parent
+HOME = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex").expanduser().absolute()
+BASE = HOME/"AGENTS.md"
+OUT = HOME/"AGENTS.override.md"
+START, END = "<!-- rulehub:begin -->", "<!-- rulehub:end -->"
+
+
+def build(data):
+    text = data.decode("utf-8")
+    if text.count(START) != 1 or text.count(END) != 1 or text.index(START) >= text.index(END):
+        raise ValueError("原始入口标记不完整，未改动")
+    a,b = text.index(START), text.index(END)+len(END)
+    block = text[a:b]
+    if digest(block.encode()) != (HERE/"reviewed.sha256").read_text().strip():
+        raise ValueError("原始规则已变化，请先恢复原版并重新核对，避免遗漏新约束")
+    names = re.findall(r"^- (rs-[a-z0-9-]+)：", block, re.M)
+    template = "\n\n".join((HERE/file).read_text().strip() for file in ("core.md","java.md")) + "\n\n{{SECURITY}}"
+    baseline = json.loads((HERE/"rules-baseline.json").read_bytes())
+    if (not isinstance(baseline, dict) or len(names) != len(baseline) or set(names) != set(baseline)
+            or sum(n.startswith("rs-java-") for n in names) != 12):
+        raise ValueError("原始规则目录与审核清单不一致")
+    for name in names:
+        content = read(HOME/"skills"/name/"SKILL.md")
+        if not content or digest(content) != baseline[name]:
+            raise ValueError("分册缺失或与审核版本不一致，请用同版 rule-hub 同步后再试 "+name)
+        if name.startswith("rs-java-") and name[8:] not in template:
+            raise ValueError("缺少 Java 路由 "+name)
+    security = block.split("### security-confidentiality\n",1)[1].split("\n### ",1)[0].strip()
+    if template.count("{{SECURITY}}")!=1 or not security:
+        raise ValueError("未找到完整的安全规则")
+    if "产品需求说明书" not in text[:a] + text[b:]:
+        template = "软件开发按产品需求说明书、接口文档、测试组织，无接口时注明不适用。\n\n" + template
+    body=(text[:a]+template.replace("{{SECURITY}}",security)+text[b:]).encode()
+    result = f"<!-- codex-profile-v4 {digest(body)} {digest(data)} -->\n".encode()+body
+    if len(result)>32768:
+        raise ValueError("超出入口大小预算")
+    return result
+
+
+def current():
+    raw=read(OUT)
+    if raw is not None:
+        header,_,body=raw.partition(b"\n")
+        stamp=digest(body).encode()
+        if not re.fullmatch(
+                rb"<!-- codex-profile-v[34] "+stamp+rb" [0-9a-f]{64} -->",header):
+            raise ValueError("已有其他覆盖文件或手工修改，原样保留")
+    return raw
+
+
+def current_release():
+    # Older signed-off drivers are accepted only as the source of an upgrade.
+    script = (HERE/"codex_router.py").read_bytes()
+    if digest(script) != V4_DRIVER:
+        raise ValueError("安装包路由与当前审核版不符，未覆盖")
+    return router_files(HOME, script)
+
+
+def run(action):
+    base=BASE.read_bytes()
+    if not base.strip():
+        raise ValueError("原始入口为空，已停止")
+    if action=="preview":
+        result=build(base)
+        (HERE/"精简版预览.md").write_bytes(result)
+        print("入口字节数",len(base),"→",len(result))
+        return
+    old=current()
+    before={BASE:base,OUT:old}
+    if action=="restore":
+        router={}
+        if any(HOME.glob("local-codex-router-*.py")):
+            router=active_router(HOME)
+        before.update(router)
+        desired={p:None for p in reversed(router)}
+        desired[OUT]=None
+        apply(HOME,before,desired)
+        print("已恢复原始入口。若曾手动停用旧提示路由，请按需在 Codex 中恢复。")
+        return
+    if action not in ("status","enable","deploy"):
+        raise ValueError("未知操作")
+    print("当前入口",OUT if old is not None else BASE)
+    if action=="status":
+        from health import rule_changes
+        changes = rule_changes(HOME)
+        print("规范正文与 V4 基线一致" if not changes else "规范有变化，请复核\n" + "\n".join(changes))
+    result=build(base)
+    print("入口字节数",len(base),"→",len(result))
+    if action=="status":
+        if old is None:
+            print("当前使用原版，未启用精简入口")
+        elif old.startswith(b"<!-- codex-profile-v3 "):
+            print("已安装 V3，V4 尚未启用")
+        elif old!=result:
+            raise ValueError("入口与当前规则有差异，请重新核对或恢复")
+        else:
+            print("入口文件已安装，内容一致")
+        router=active_router(HOME)
+        expected=current_release()
+        print("按需路由文件", "与 V4 一致" if router==expected else "未安装" if not router else "需更新")
+        if router and (HOME/"config.toml").is_file():
+            from health import diagnose
+            print(diagnose(HOME,router[HOME/"hooks.json"]))
+        return
+    if action=="enable" and old and old.startswith(b"<!-- codex-profile-v3 "):
+        raise ValueError("从 V3 升级需同时更新路由，请用 deploy")
+    desired={OUT:result}
+    if action=="deploy":
+        existing=active_router(HOME)
+        new=current_release()
+        before.update(existing)
+        for path in new:
+            if path not in before:
+                if os.path.lexists(path):
+                    raise ValueError("目标已存在，未覆盖 "+str(path))
+                before[path]=None
+        desired.update(new)
+        desired.update({p:None for p in existing if p not in new})
+    if all(before[p]==v for p,v in desired.items()):
+        print("入口文件已安装，内容一致")
+        if action=="deploy":
+            print("文件已就绪，请在 Codex 设置的 Hooks 中确认新路由已受信任且未重复。")
+        return
+    if build(BASE.read_bytes())!=result:
+        raise ValueError("规则已变化，请重试")
+    apply(HOME,before,desired)
+    print("Codex 入口写入并校验成功，请新开会话。")
+    if action=="deploy":
+        print("在 Codex 设置的 Hooks 中审查 Local Codex routing v4。保持 rule-hub 的 UserPromptSubmit 停用，其余检查保持不变。")
+
+
+if __name__=="__main__":
+    try:
+        action=sys.argv[1] if len(sys.argv)==2 else ""
+        if action in ("enable","deploy","restore"):
+            locked(HOME,lambda:run(action))
+        else:
+            run(action)
+    except (OSError,ValueError) as err:
+        sys.exit(str(err))
