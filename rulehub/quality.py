@@ -2,13 +2,12 @@
 import ast
 from dataclasses import dataclass
 import hashlib
-import subprocess
 import textwrap
 from bisect import bisect_right
 from pathlib import Path
 import re
 
-from . import checkstyle, frontend, structure
+from . import changes, checkstyle, frontend, structure
 
 LIMIT = 60
 # 只解析 Java 源码的结构边界，不编译、不加载工程。忽略注释、字符及字符串中的括号。
@@ -31,6 +30,10 @@ class Function:
     delegate: str = ""
     signature: str = ""
     notes: tuple = ()
+    indent: int = None
+    parameters: int = 0
+    private: bool = False
+    lambda_body: bool = False
 
     def length_issue(self):
         length = self.end - self.start + 1
@@ -49,40 +52,68 @@ def java_declaration(header, parent):
     return ""
 
 
-def java_functions(text, review):
-    """词法扫描直接成员和 record 紧凑构造器，跳过控制块、lambda 与匿名实例。"""
+LAMBDA = re.compile(r"(\([^(){};]*\)|[\w$]+)\s*->\s*$")
+FIELD_EXPRESSION = re.compile(r"=\s*(?:<[^;{}=]+>\s*)?(\([^(){};]*\)|[\w$]+)\s*->")
+
+
+def java_member(header, parent, offset, newlines, block):
+    """识别声明。switch 的箭头不表示 Lambda，普通方法的声明以左花括号结束。"""
+    arrow = LAMBDA.search(header) if block else FIELD_EXPRESSION.search(header)
+    if arrow and not re.search(r"\b(?:case|default)\b", header[:arrow.end()]):
+        first = bisect_right(newlines, offset + arrow.start(1)) + 1
+        params = structure.java_parameters(arrow[1]) if "(" in arrow[1] else 1
+        return Function("Lambda", first, 0, parameters=params, lambda_body=True)
+    if not block or not parent:
+        return None
+    name = java_declaration(header, parent[0])
+    if name:
+        first = offset + len(header) - len(header.lstrip())
+        return Function(name, bisect_right(newlines, first)+1, 0, parent[2],
+                        parameters=structure.java_parameters(header))
+
+
+def java_functions(text, review, classes=None):
+    """按词法边界遍历常规声明，忽略注释和字符串。每层记录类型、方法、块起点及声明。"""
     clean = LITERALS.sub(lambda m: " " * len(m[0]), text)
     clean = ANNOTATION.sub(lambda m: " " * len(m[0]), clean)
     newlines = [i for i, ch in enumerate(text) if ch == "\n"]
     stack, start = [], 0
     for token in re.finditer(r"[{};]", clean):
+        header = clean[start:token.start()]
+        parent = stack[-1] if stack and stack[-1][0] else None
         if token[0] == "{":
-            header = clean[start:token.start()]
-            kind, member = TYPE.search(header), None
-            parent = stack[-1][0] if stack and not kind else None
-            if parent and (method := java_declaration(header, parent)):
-                first = start + len(header) - len(header.lstrip())
-                member = Function(method, bisect_right(newlines, first) + 1, 0, stack[-1][2])
-                is_private = re.search(r"\bprivate\b", header) and "@" not in text[start:token.start()]
-                member.delegate = header if review and is_private else ""
+            kind = TYPE.search(header)
+            member = None if kind else java_member(header, parent, start, newlines, True)
+            if member and not member.lambda_body:
+                member.private = bool(re.search(r"\bprivate\b", header) and "@" not in text[start:token.start()]
+                                      and "synchronized" not in header)
             stack.append((kind, member, token.end(), header))
+        elif token[0] == ";" and parent and "->" in header:
+            if member := java_member(header, parent, start, newlines, False):
+                member.end = bisect_right(newlines, token.start()) + 1
+                yield member
         elif token[0] == "}" and stack:
-            _, member, opening, header = stack.pop()
-            if not member:
-                start = token.end()
-                continue
-            member.end = bisect_right(newlines, token.start()) + 1
-            if review:
-                body = text[opening:token.start()]
-                source = clean[opening:token.start()]
-                owner = stack[-1][0][2]
-                member.notes = structure.java_structure(owner, source, opening, newlines)
-                if source.count(";") >= 3 and len(body.strip().splitlines()) >= 3:
-                    member.body = textwrap.dedent(body).strip()
-                    member.signature = structure.java_signature(header, source, body, LITERALS)
-                member.delegate = java_forward(member.delegate, body)
-            yield member
+            kind, member, opening, header = stack.pop()
+            end = bisect_right(newlines, token.start()) + 1
+            if kind and classes is not None:
+                first = opening - 1 - len(header) + kind.start()
+                classes.append((bisect_right(newlines, first)+1, end))
+            if member:
+                member.end = end
+                if review and not member.lambda_body:
+                    body = text[opening:token.start()]
+                    source = clean[opening:token.start()]
+                    member.notes = structure.java_structure(stack[-1][0][2], source, opening, newlines)
+                    if source.count(";") >= 3 and len(body.strip().splitlines()) >= 3:
+                        member.body = textwrap.dedent(body).strip()
+                        member.signature = structure.java_signature(header, source, body, LITERALS)
+                    member.delegate = java_forward(header if member.private else "", body)
+                yield member
+        elif token[0] == "}" and review:
+            raise ValueError("Java 声明边界不完整，未完成检查")
         start = token.end()
+    if stack and review:
+        raise ValueError("Java 声明边界不完整，未完成检查")
 
 
 def java_forward(header, body):
@@ -115,18 +146,25 @@ def python_forward(node):
     return ""
 
 
-def python_functions(text, review):
+def python_functions(text, review, classes=None):
     try:
         tree = ast.parse(text)
     except SyntaxError as error:
         raise ValueError(f"Python 语法错误，第 {error.lineno} 行未验证") from None
     for scope in ast.walk(tree):
+        if classes is not None and isinstance(scope, ast.ClassDef):
+            classes.append((scope.lineno, scope.end_lineno))
         for node in ast.iter_child_nodes(scope):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             fn = Function(node.name, node.lineno, node.end_lineno, id(scope))
+            fn.indent = node.col_offset
             if review:
                 fn.notes = structure.python_structure(node)
+                params = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+                receiver = isinstance(scope, ast.ClassDef) and params and params[0].arg in ("self", "cls")
+                fn.parameters = len(params) - int(bool(receiver)) + bool(node.args.vararg) + bool(node.args.kwarg)
+                fn.private = node.name.startswith("_") and not node.name.startswith("__") and not node.decorator_list
             if review and len(node.body) >= 3:
                 fn.signature = structure.python_signature(node)
                 fn.body = ast.dump(ast.Module(body=node.body, type_ignores=[]))
@@ -135,11 +173,11 @@ def python_functions(text, review):
             yield fn
 
 
-def functions(suffix, text, review=False):
+def functions(suffix, text, review=False, classes=None):
     if suffix == ".java":
-        return java_functions(text, review)
+        return java_functions(text, review, classes)
     if suffix == ".py":
-        return python_functions(text, review)
+        return python_functions(text, review, classes)
     raise ValueError("暂支持 .py 和 .java 文件，其他语言需使用项目工具或人工核对")
 
 
@@ -154,20 +192,7 @@ def issues(suffix, text):
             yield problem
 
 
-def changed_lines(path):
-    """比较 HEAD 与工作区，包含已暂存内容。新文件全检，纯删除只标记删除所在函数。"""
-    git = ["git", "-C", str(path.parent), "--literal-pathspecs"]
-    try:
-        tracked = subprocess.check_output(git + ["ls-tree", "-z", "HEAD", "--", path.name],
-                                          stderr=subprocess.PIPE, timeout=15)
-        if not tracked:
-            return None
-        patch = subprocess.check_output(git + ["diff", "--no-ext-diff", "--no-textconv", "--text", "-U0",
-                                               "HEAD", "--", path.name], stderr=subprocess.PIPE, timeout=15)
-    except (subprocess.SubprocessError, OSError) as error:
-        raise ValueError("无法读取 Git HEAD，未核对改动范围。可去掉 --changed 检查整份文件") from error
-    return [(int(line), int(line) + int(count or b"1") - 1)
-            for line, count in re.findall(rb"^@@ -[\d,]+ \+(\d+)(?:,(\d+))? @@", patch, re.M)]
+SUPPORTED = (".java", ".py", *frontend.EXTENSIONS)
 
 
 def read_sources(paths):
@@ -175,33 +200,38 @@ def read_sources(paths):
     for path in paths:
         if path.is_symlink() or not path.is_file():
             raise ValueError("只支持显式指定的常规源码文件")
-        if path.suffix not in (".java", ".py", *frontend.EXTENSIONS):
+        if path.suffix not in SUPPORTED:
             raise ValueError("不支持的源码格式，请改用项目工具或人工检查")
         texts[path] = path.read_text(encoding="utf-8-sig")
     return texts
 
 
-def changed(ranges, start, end):
-    # 纯删除时 hi == lo-1，删除位置必须严格位于新函数的上下边界之间。
-    return ranges is None or any(start <= lo < end if hi < lo else start <= hi and lo <= end
-                                 for lo, hi in ranges)
-
-
-def frontend_functions(records):
+def frontend_functions(records, classes):
     for item in records:
+        if "classStart" in item:
+            classes.append((item["classStart"], item["end"]))
+            continue
         note = structure.complexity(item["branches"], item["depth"])
-        fn = Function(item["name"], item["start"], item["end"])
+        fn = Function(item["name"], item["start"], item["end"], parameters=item["parameters"])
         if note:
             fn.notes = ((fn.start, note),)
         yield fn
 
 
-def review(path, members, ranges, duplicates, report):
+def review(source, ranges, duplicates, report, scripts):
+    path, text = source
+    classes = []
+    members = list(frontend_functions(scripts[path], classes) if path in scripts
+                   else functions(path.suffix, text, review=True, classes=classes))
     forwarding = {(f.scope, f.name): f.delegate for f in members if f.delegate}
     checked = failures = 0
-    notes = [(line, msg) for line, msg in report if changed(ranges, line, line)]
+    notes = [(line, msg) for line, msg in report if changes.intersects(ranges, line, line)]
+    for start, end in classes:
+        if end - start + 1 > 300 and changes.intersects(ranges, start, end):
+            notes.append((start, f"类职责复核，共 {end - start + 1} 行，先看是否有多个独立的变化原因。"))
+    fragments = structure.fragments(members, text)
     for fn in members:
-        touched = changed(ranges, fn.start, fn.end)
+        touched = changes.intersects(ranges, fn.start, fn.end, fn.indent)
         if fn.body:
             digest = hashlib.sha256((fn.signature or fn.body).encode()).digest()
             raw = hashlib.sha256(fn.body.encode()).digest()
@@ -215,6 +245,10 @@ def review(path, members, ranges, duplicates, report):
             failures += 1
         if fn.delegate and fn.delegate != fn.name and (fn.scope, fn.delegate) in forwarding:
             notes.append((fn.start, "连续私有转发，确认是否能删去多余中间层。"))
+        if fn.parameters > 5:
+            notes.append((fn.start, f"参数过多候选，共 {fn.parameters} 个，核对是否属于同一业务对象。"))
+        if fn.start in fragments:
+            notes.append((fn.start, "疑似零碎拆分，核对主流程中的单次调用短方法，保留独立语义和框架边界。"))
         notes.extend(fn.notes)
     for line, message in sorted(set(notes)):
         print(f"复核 {path.name}:{line} {message}")
@@ -223,15 +257,22 @@ def review(path, members, ranges, duplicates, report):
 
 def command(args):
     sources = read_sources(dict.fromkeys(map(Path, args.files)))
-    scripts = frontend.parse({p: text for p, text in sources.items() if p.suffix in frontend.EXTENSIONS})
+    ranges = changes.working_set(sources) if args.changed else {}
     report = checkstyle.findings(args.checkstyle_report, sources)
+    return inspect_sources(sources, ranges, report)
+
+
+def inspect_sources(sources, ranges, report=None):
+    report = report or {}
+    scripts = frontend.parse({p: t for p, t in sources.items()
+                              if p.suffix in frontend.EXTENSIONS and ranges.get(p) != []})
     duplicates = {}
     checked = failures = reminders = 0
+    compare = any(ranges.get(p) != [] for p in sources)
     for path, text in sources.items():
-        ranges = changed_lines(path) if args.changed else None
-        members = (frontend_functions(scripts[path]) if path in scripts
-                   else functions(path.suffix, text, review=True))
-        total, issues_found, count = review(path, list(members), ranges, duplicates, report.get(path, []))
+        if not compare or (path.suffix in frontend.EXTENSIONS and path not in scripts):
+            continue
+        total, issues_found, count = review((path, text), ranges.get(path), duplicates, report.get(path, []), scripts)
         checked += total
         failures += issues_found
         reminders += count

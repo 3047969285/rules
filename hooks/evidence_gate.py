@@ -7,6 +7,7 @@ import sys
 
 from _cfg import changes, enabled, log_violation, reviewers, trial
 from rulehub.experiment import VERDICT_HINT
+from rulehub import preflight
 from rulehub.verification import incomplete, is_source, project_root, suite
 from _secrets import redact
 from stop_gate import obj, outcome
@@ -16,7 +17,7 @@ from rulehub.reviewer import IDS, instructions
 CLAIM = re.compile(r"已实测|实测(?:通过|过|结果|确认|有效)|经实测|验证通过|已验证|测试(?:全部)?通过|全部通过|全过|都通过|编译通过|已拦截|都被拦|已生效|运行正常|已跑通|跑通了|已修复|已完成|搞定了?")
 NEGATION = re.compile(r"[未没不无]")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
-CODE_EXT = (".py", ".java", ".js", ".ts", ".tsx", ".jsx", ".json", ".toml", ".yml", ".yaml", ".xml", ".sh", ".mdc",
+CODE_EXT = (".py", ".java", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json", ".toml", ".yml", ".yaml", ".xml", ".sh", ".mdc",
             ".html", ".css", ".swift", ".kt", ".go", ".rs", ".c", ".cpp", ".h", ".sql", ".gradle")
 TEST_CMD = re.compile(r"unittest|pytest|py\.test|\bmvnw?\b.*\b(?:test|verify|install|package)\b|\bgradlew?\b.*\b(?:test|check|build)\b|"
                       r"\bnpm (?:run )?test|\byarn test|\bpnpm test|go test|cargo test|swift test|xcodebuild.*\btest\b")
@@ -234,13 +235,21 @@ def main():
         if not trial(problem[0]):
             block("证据闸门（规则 " + problem[0] + "）：" + problem[1] + "\n" + VERDICT_HINT)
             return
-    if not enabled("rule_review") or not (uses or find_claim(final)):
-        return
-    turn = data.get("turn_id")
-    authorized = isinstance(turn, str) and bool(turn.strip()) and turn == os.environ.get("RULEHUB_REVIEW_TURN")
-    if not authorized:
-        return
-    model, findings = review(prompt, uses, results, final, authorized=authorized)
+    if enabled("rule_review") and (uses or find_claim(final)):
+        turn = data.get("turn_id")
+        if isinstance(turn, str) and turn.strip() and turn == os.environ.get("RULEHUB_REVIEW_TURN"):
+            if external_review(prompt, uses, results, final):
+                return
+    paths = [u["input"]["file_path"] for _, u in code_edits(uses) if u.get("id") in succeeded]
+    if note := preflight.notice(paths, data.get("cwd")):
+        if trial("craft-excellence"):
+            log_violation("evidence_gate", "craft-excellence", "结束时发现源码质量复核项或未验证项")
+        else:
+            print(json.dumps({"systemMessage": note}, ensure_ascii=False))
+
+
+def external_review(prompt, uses, results, final):
+    model, findings = review(prompt, uses, results, final, authorized=True)
     if findings:
         for rule, evidence in findings:
             log_violation("rule_review", rule, evidence)
@@ -248,6 +257,8 @@ def main():
         if enforced:
             block(f"独立复核（{model}，只读）对照你的规则发现疑似违规。请你作为裁决者逐条判断：属实就先改正再结束；不属实用一句话说明理由后结束。\n"
                   + "\n".join(f"- [{rule}] {evidence}" for rule, evidence in enforced) + "\n" + VERDICT_HINT)
+            return True
+    return False
 
 
 main()

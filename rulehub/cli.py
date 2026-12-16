@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from . import targets as T, privacy, quality, release, __version__
+from . import targets as T, preflight, privacy, quality, release, __version__
 from . import audit, files as managed, enforcers, experiment, export, history, launchd, package, status, task
 from .config import config, read_violations, reviewers, trial_rules
 from .importer import ImportFailed, import_file
@@ -409,6 +409,9 @@ def register_checks(sub):
     inputs.add_argument("--stdin", action="store_true")
     inputs.add_argument("--staged", metavar="REPO")
     local.set_defaults(fn=privacy.command)
+    gate = sub.add_parser("preflight", help="只读检查暂存版本的保密与代码质量")
+    gate.add_argument("--staged", required=True, metavar="REPO")
+    gate.set_defaults(fn=preflight.command)
     git_check = sub.add_parser("git-check", help="只读核对指定个人 GitHub 仓库和分支，联网读取远端")
     git_check.add_argument("--repo", default=".")
     git_check.add_argument("--personal", required=True, metavar="OWNER/REPO")

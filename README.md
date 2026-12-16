@@ -6,9 +6,10 @@
 
 每个函数只做一件事，最多 60 行。主流程按业务顺序组织，优先复用语义相同的公共实现，避免为行数制造转发函数。架构优先选择成熟稳定、满足实际性能要求的方案。详见[代码规范](rules-source/02-安全与执行/craft-excellence.mdc)。
 
-`rulehub --version` 查看工具版本。4.3.0 沿用 V4 入口格式，插件清单仍为 0.10.1。判断安装状态请核对实际文件和客户端 Hook。
+`rulehub --version` 查看工具版本。4.4.0 沿用 V4 入口格式，插件清单仍为 0.10.1。判断安装状态请核对实际文件和客户端 Hook。
 
 - `rulehub quality [--changed] FILE...` 检查 Java、Python 和已配置解析器的 JS、TS 系列文件。`--changed` 只看指定文件相对 Git HEAD 的改动。函数最多 60 行，分支、嵌套、相似实现、连续转发和数据访问提示供人复核。参见[能力范围和接入方式](docs/API.md)。
+- `rulehub preflight --staged .` 在仓库根目录核对实际暂存版本，先检查保密，再核对支持的源码。推送前 `git-check` 会按待推提交号重新检查。命令不会提交或推送。
 - `rulehub privacy --staged .` 本地扫描暂存新增行。`--stdin` 从标准输入读取待检查的文本。仅显示位置和类型，不记录内容。
 - `rulehub add FILE --id ID --when 触发条件` 预览新增规则。已有分册优先补充原文。见[维护规则](rules-source/00-总纲与清单/rule-maintenance.mdc)和[架构与验收](docs/Architecture.md)。
 - `rulehub audit` 检查入口、分册、生成物和执行方式。测试、信任及真实运行证据分开核对。

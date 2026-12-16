@@ -2,7 +2,7 @@
   "java-01-arch": {
     "hooks": [
       "java_guard(写后): 内部类/枚举/接口",
-      "rulehub quality: 常见的 Controller 直查数据或服务层反向调用提示"
+      "rulehub quality: 常见 Controller 直接读写数据库或服务层反向调用提示"
     ],
     "manual": "分层调用链与复用判断靠审查"
   },
@@ -65,7 +65,9 @@
       "stop_gate: Java 编译",
       "evidence_gate(结束前): 有测试的项目改代码后必须跑过测试",
       "rule_review(仅本轮获授权后外部复核): 声称完成是否有对应验证",
-      "rulehub quality: 函数长度，分支与嵌套，Java 和 Python 的相似实现、私有转发及常见循环查询提示"
+      "rulehub quality: 函数长度、分支、类和形参规模。Java 与 Python 另提示相似、转发、零碎拆分与循环数据访问",
+      "evidence_gate(结束提示): 成功编辑且位于当前目录内的支持源码，不自动拆分或合并",
+      "rulehub preflight、git-check: 分别确认暂存或指定提交版本的代码质量与保密范围"
     ],
     "manual": "复核职责、权限、事务、真实查询次数及必要封装。Java 复杂声明、未配置解析器的前端工程及其他语言用项目工具或人工确认。"
   },
@@ -91,7 +93,7 @@
   "security-confidentiality": {
     "hooks": [
       "secret_guard(写前): 私钥、云与代码托管令牌直接拒绝；带密码的连接串、疑似明文口令询问",
-      "rulehub privacy: 显式检查暂存新增行或标准输入中的常见内网 IPv4、个人信息、命令行凭证，不打印命中值",
+      "rulehub privacy、preflight、git-check: 复核明确输入、暂存或待推提交中的新增行。仅报告类别和位置",
       "rule_review(仅本轮获授权后外部复核): 回复里的凭证、内网地址、个人信息"
     ],
     "manual": "不自动监控终端。未送检的输入、其他个人信息、隐私语境、附件、二进制和外传边界仍需人工核实。"
@@ -130,7 +132,7 @@
     ]
   },
   "quality-gate-advisor": {
-    "manual": "交付复核靠自觉"
+    "manual": "结合真实调用链核对拆分、复用、文件职责和变更范围，区分静态提示、测试及运行证据。"
   },
   "chinese-only": {
     "manual": "语言要求靠自觉"

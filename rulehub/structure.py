@@ -1,5 +1,6 @@
 """结构线索只辅助读代码。保留调用、常量和属性，按形参与局部变量的角色比较实现。"""
 import ast
+from collections import Counter
 import re
 from bisect import bisect_right
 
@@ -10,9 +11,13 @@ PY_SCOPES = PY_FUNCTIONS + (ast.Lambda, ast.ClassDef)
 PY_LOOPS = (ast.For, ast.AsyncFor, ast.While)
 PY_BRANCHES = PY_LOOPS + (ast.If, ast.IfExp, ast.ExceptHandler)
 JAVA_CONTROL = re.compile(r"\b(if|while|for|catch|switch|case)\b|[{};()]|"
-                          r"\b([\w$]+)\s*\.\s*([\w$]+)(?=\s*\()")
-QUERY = re.compile(r"(?:(?:\w*(?:Mapper|Repository|Dao|DAO)|mapper|repository|dao|jdbcTemplate)\."
-                   r"(?:select|find|count|query|exists|getBy|listBy)\w*)$")
+                          r"\b([\w$]+)\s*(?:\.|::)\s*([\w$]+)(?=\s*(?:\(|[,)]))")
+STORE = re.compile(r"(?:\w*(?:Mapper|Repository|Dao|DAO)|mapper|repository|dao|jdbcTemplate)")
+READ = re.compile(r"(?:select|find|count|query|exists|getBy|listBy)\w*")
+WRITE = re.compile(r"(?:insert|update|delete|save|remove|upsert|batchUpdate|batchInsert)"
+                   r"(?:All|Batch\w*|By\w*|Selective|OrUpdate\w*|AndFlush|InBatch)?")
+ITERATOR = re.compile(r"\.\s*(forEach(?:Ordered)?|map(?:To\w+)?|flatMap|filter|peek|anyMatch|allMatch|noneMatch)\s*$")
+STREAM = re.compile(r"(?:\.\s*(?:parallelStream|stream)\s*\(|\bStream\s*\.|\b\w*[sS]tream\s*\.)")
 DECLARATION = re.compile(r"(?:^|[;{}(])\s*(?:final\s+)?[\w$.]+(?:<[^;{}=]+>)?"
                          r"(?:\s*\[\])?\s+([\w$]+)\s*=")
 
@@ -24,6 +29,14 @@ def complexity(branches, depth):
     if depth >= MAX_DEPTH:
         facts.append(f"嵌套 {depth} 层")
     return "、".join(facts) + "，先核对职责和提前返回，避免按数字拆函数。" if facts else ""
+
+
+def python_loop(parent, child):
+    if isinstance(parent, PY_LOOPS):
+        return child in parent.body
+    if isinstance(parent, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+        return child is not parent.generators[0]
+    return isinstance(parent, ast.comprehension) and child in parent.ifs
 
 
 def python_structure(node):
@@ -42,7 +55,7 @@ def python_structure(node):
             count += int(branch)
             level = depth + int(branch and not chained)
             deepest = max(deepest, level)
-            inside = loop or (isinstance(parent, PY_LOOPS) and child in parent.body)
+            inside = loop or python_loop(parent, child)
             stack.append((child, level, inside))
             if not inside or not isinstance(child, ast.Call) or not isinstance(child.func, ast.Attribute):
                 continue
@@ -80,28 +93,42 @@ def python_signature(node):
 
 
 def java_calls(owner, receiver, method, loop):
-    query = QUERY.fullmatch(receiver + "." + method)
-    if query and loop:
+    store = STORE.fullmatch(receiver)
+    query, write = store and READ.fullmatch(method), store and WRITE.fullmatch(method)
+    if loop and query:
         yield "疑似循环查询，核对 SQL 次数及批量读取的权限和顺序。"
-    if owner.endswith("Controller") and query:
+    if loop and write:
+        yield "疑似循环写入，核对批量操作、失败回滚和受影响行数。"
+    if owner.endswith("Controller") and (query or write):
         yield "疑似跨层访问数据，核对 Controller 到 Service 的业务边界。"
     if owner.endswith(("Service", "ServiceImpl")) and receiver.endswith("Controller"):
         yield "疑似跨层反向调用 Controller，核对服务层的依赖方向。"
 
 
+def iteration_argument(source, offset):
+    """普通 Optional.map 不推定为循环。流操作只跟踪当前调用括号内的回调。"""
+    prefix = source[max(0, offset-1000):offset].rsplit(";", 1)[-1]
+    match = ITERATOR.search(prefix)
+    if not match or not (match[1].startswith("forEach") or STREAM.search(prefix)):
+        return False
+    return bool(re.search(r"->|::", source[offset:offset+512].split(";", 1)[0]))
+
+
 def java_structure(owner, clean, start, newlines):
-    """注释和字符串已等长遮盖。区分循环头和循环体，忽略 for 括号内的分号。"""
-    notes, blocks = [], []
-    branches = depth = deepest = loops = parens = 0
+    """区分循环头与循环体。回调在参数右括号处结束，后续语句不受影响。"""
+    notes, blocks, arguments = [], [], []
+    branches = depth = deepest = loops = 0
     pending = None
     for token in JAVA_CONTROL.finditer(clean):
         word, receiver, method = token.groups()
         if receiver:
             line = bisect_right(newlines, start + token.start()) + 1
-            loop = loops or (not parens and pending in ("for", "while"))
+            loop = loops or any(arguments) or (not arguments and pending in ("for", "while"))
             notes.extend((line, msg) for msg in java_calls(owner, receiver, method, loop))
-        elif token[0] in "()":
-            parens += 1 if token[0] == "(" else -1
+        elif token[0] == "(":
+            arguments.append(iteration_argument(clean, token.start()))
+        elif token[0] == ")" and arguments:
+            arguments.pop()
         elif word:
             branches += int(word != "switch")
             pending = None if word == "case" else word
@@ -116,11 +143,46 @@ def java_structure(owner, clean, start, newlines):
             depth -= int(bool(closed))
             loops -= int(closed in ("for", "while"))
             pending = None
-        elif not parens:
+        elif not arguments:
             pending = None
     if note := complexity(branches, deepest):
         notes.append((bisect_right(newlines, start) + 1, note))
     return sorted(set(notes))
+
+
+def java_parameters(header):
+    """泛型内的逗号不计入形参数量。"""
+    params = header.partition("(")[2].partition(")")[0].strip()
+    if not params:
+        return 0
+    count, depth = 1, 0
+    for ch in params:
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            count += 1
+    return count
+
+
+def fragments(members, text):
+    """只提示同作用域内由一个入口串联的多段私有短方法，不因单个方法短而提示。"""
+    small = {(fn.scope, fn.name) for fn in members if fn.private and fn.end-fn.start < 4}
+    if len(small) < 3:
+        return set()
+    call = re.compile(r"(?<![\w$])([\w$]+)\s*\(")
+    counts = Counter(call.findall(text))
+    lines = text.splitlines()
+    flagged = set()
+    for parent in members:
+        body = "\n".join(lines[parent.start-1:parent.end])
+        unique = {name for name in call.findall(body) if name != parent.name
+                  and (parent.scope, name) in small and counts[name] == 2}
+        numbered = [n for n in unique if re.fullmatch(r"_*(?:step|part|processPart|stage)_?\d+", n, re.I)]
+        if len(numbered) >= 3 or len(unique) >= 5:
+            flagged.add(parent.start)
+    return flagged
 
 
 def java_signature(header, clean, body, literals):

@@ -9,6 +9,9 @@ function inspect([ext, text]) {
   if (file.parseDiagnostics.length) return { error: line(file.parseDiagnostics[0].start) }
   const functions = []
   function walk(node, current, depth) {
+    if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+      functions.push({ classStart: line(node.getStart(file)), end: line(node.getEnd() - 1) })
+    }
     if (ts.isFunctionLike(node) && node.body) {
       let start = node
       if (ts.canHaveDecorators(node) && ts.getDecorators(node)?.length) {
@@ -19,6 +22,7 @@ function inspect([ext, text]) {
         name: name && ts.isIdentifier(name) ? name.text : "匿名函数或构造器",
         start: line(start.getStart(file)),
         end: line(node.getEnd() - 1),
+        parameters: node.parameters.filter(p => p.name.getText(file) !== "this").length,
         branches: 0,
         depth: 0
       }
