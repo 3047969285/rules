@@ -88,6 +88,17 @@ class ReleaseTests(unittest.TestCase):
                     "python3 -B -m unittest discover -s tests", "go test ./..."):
             self.assertTrue(verification.suite(cmd, str(self.root))[0], cmd)
 
+    def test_explicit_project_and_cross_runner_output(self):
+        cmd = 'rulehub task green --project other --cmd "./mvnw test"'
+        self.assertEqual(verification.suite(cmd, str(self.root)), (True, str((self.root/"other").resolve())))
+        self.assertFalse(verification.confirmed_result("pytest", "Ran 5 tests in 1s\nOK"))
+        self.assertFalse(verification.confirmed_result("npm test", "# pass 3\n# skipped 1"))
+        self.assertFalse(verification.confirmed_result("mvn test", "4 tests completed"))
+        self.assertFalse(verification.confirmed_result("./gradlew test", "4 tests completed, 2 skipped"))
+        self.assertTrue(verification.confirmed_result("pytest", "\x1b[32m3 passed\x1b[0m in 0.1s"))
+        self.assertTrue(verification.confirmed_result(cmd, "已记录绿（退出码 0），通过 4 项"))
+        self.assertEqual(verification.totals("4 tests completed, 0 failed")["passed"], 4)
+
 class ReadabilityTests(HookRunner, unittest.TestCase):
     def test_python_limit_includes_empty_lines_and_comments(self):
         from rulehub.quality import spans

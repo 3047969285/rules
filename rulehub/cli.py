@@ -282,8 +282,12 @@ def cmd_task(args):
         return 0
     if not args.cmd:
         raise Fatal(f"task {args.action} 需要 --cmd \"<测试命令>\"")
-    code, tail = task.record_run(current, args.action, args.cmd, proj)
-    print(f"已记录{'红' if args.action == 'red' else '绿'}（退出码 {code}）\n{tail[-600:]}")
+    result = task.record_run(current, args.action, args.cmd, proj)
+    if args.action == "green":
+        print(f"已记录绿（退出码 {result['exit']}），通过 {result['totals']['passed']} 项")
+    else:
+        print(f"已记录红（退出码 {result['exit']}）")
+    print(result["tail"][-600:])
     return 0
 
 

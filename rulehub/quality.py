@@ -16,6 +16,7 @@ LITERALS = re.compile(r'''//[^\n]*|/\*.*?\*/|""".*?"""|"(?:\\.|[^"\\])*"|'(?:\\.
 ANNOTATION = re.compile(r"@(?!interface\b)[\w$.]+(?:\s*\((?:[^()]|\([^()]*\))*\))?")
 METHOD = re.compile(r"([\w$]+)\s*\([^(){};]*\)\s*(?:\[\s*\]\s*)*(?:throws\s+[\w$.,\s]+)?$")
 TYPE = re.compile(r"\b(class|interface|record|enum)\s+([\w$]+)")
+ANONYMOUS = re.compile(r"\b(new)\s+([\w$.]+)\s*(?:<[^;{}()]*>)?\s*\((?:[^;{}()]|\([^;{}()]*\))*\)\s*$")
 
 
 FORWARD = re.compile(r"\s*(?:return\s+)?(?:this\.)?([\w$]+)\s*\(([\w$,\s]*)\)\s*;\s*")
@@ -84,7 +85,7 @@ def java_functions(text, review, classes=None):
         header = clean[start:token.start()]
         parent = stack[-1] if stack and stack[-1][0] else None
         if token[0] == "{":
-            kind = TYPE.search(header)
+            kind = TYPE.search(header) or ANONYMOUS.search(header)
             member = None if kind else java_member(header, parent, start, newlines, True)
             if member and not member.lambda_body:
                 member.private = bool(re.search(r"\bprivate\b", header) and "@" not in text[start:token.start()]
@@ -156,6 +157,11 @@ def python_functions(text, review, classes=None):
     except SyntaxError as error:
         raise ValueError(f"Python 语法错误，第 {error.lineno} 行未验证") from None
     for scope in ast.walk(tree):
+        if isinstance(scope, ast.Lambda):
+            args = scope.args
+            count = len(args.posonlyargs + args.args + args.kwonlyargs) + bool(args.vararg) + bool(args.kwarg)
+            yield Function("Lambda", scope.lineno, scope.end_lineno, parameters=count,
+                           indent=scope.col_offset, lambda_body=True)
         if classes is not None and isinstance(scope, ast.ClassDef):
             classes.append((scope.lineno, scope.end_lineno))
         for node in ast.iter_child_nodes(scope):

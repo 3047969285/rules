@@ -120,7 +120,7 @@ def impact_summary(old, rules, rid, kind):
              f"Codex 受管区 {before} → {after} / {targets.AGENTS_LIMIT} 字节")
     if always_bytes(rules) > ALWAYS_BUDGET:
         raise ImportFailed("规则超过常驻或入口预算，请优先按需加载。" + usage)
-    counts = []
+    counts, size = [], None
     for name, render in (("Codex", targets.render_codex), ("Claude", targets.render_claude),
                          ("Cursor 项目", targets.render_cursor), ("Cursor 粘贴稿", targets.render_paste)):
         original, updated = render(old), render(rules)
@@ -130,8 +130,14 @@ def impact_summary(old, rules, rid, kind):
         count = sum(original.get(k) != updated.get(k) for k in original.keys() | updated.keys())
         if name == "Codex" and previous != current:
             count += 1
+        if name == "Codex":
+            size = targets.profile_size(current, updated)
         counts.append(f"{name} {count}")
     lines = [f"{rid} ({kind})  {usage}", "预计生成文件变动数  " + "，".join(counts)]
+    if size is not None:
+        lines.append(f"V4 候选入口编译通过，独立生成 {size} 字节。同步时还会核对入口外的本机内容。")
+    else:
+        lines.append("本次未核验 V4。启用 V4 的客户端须用匹配的编译器复核。")
     overlaps = [ids for ids in model.duplicate_lines(rules).values() if rid in ids]
     if overlaps:
         others = sorted({name for ids in overlaps for name in ids if name != rid})

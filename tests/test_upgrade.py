@@ -204,6 +204,44 @@ class RuleMaintenanceTests(Base):
 
 
 class PipelineSafetyTests(PipelineBase):
+    def test_task_switch_during_test_leaves_no_success(self):
+        folder = self.new("小")
+        state = Path(folder)/"state.json"
+
+        def change(*args, **kwargs):
+            state.write_text(state.read_text() + "\n")
+            return subprocess.CompletedProcess([], 0, "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0", "")
+
+        with mock.patch.object(subprocess, "run", side_effect=change):
+            self.assertNotEqual(self.t("green", "--cmd", "./mvnw test")[0], 0)
+        self.assertIsNone(task.run_record(folder, "green"))
+        self.assertTrue(state.read_text().endswith("\n"))
+
+    def test_new_source_after_impl_cannot_keep_prior_approval(self):
+        folder = self.new("小")
+        self.to_stage(folder, "小", "impl")
+        write(self.src(), "class Changed {}")
+        self.assertEqual(self.t("green", "--cmd", "./mvnw test")[0], 0)
+        rc, _, err = self.t("review", "final")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("reopen impl", err)
+        self.assertEqual(self.t("reopen", "impl")[0], 0)
+        self.assertEqual(task.load_state(folder)["stages"], ["prd", "tests"])
+        self.assertEqual(self.t("green", "--cmd", "./mvnw test")[0], 0)
+        self.advance_ok(folder, "impl")
+        self.advance_ok(folder, "final")
+
+    def test_same_sources_can_rerun_green_but_missing_impl_review_blocks_final(self):
+        folder = self.new("小")
+        self.to_stage(folder, "小", "impl")
+        self.assertEqual(self.t("green", "--cmd", "./mvnw test")[0], 0)
+        self.assertEqual(self.t("review", "final")[0], 0)
+        report = Path(folder)/"reviews/impl.md"
+        report.write_text("内容不同")
+        self.assertNotEqual(self.t("advance", "final")[0], 0)
+        report.unlink()
+        self.assertNotEqual(self.t("review", "final")[0], 0)
+
     def test_evidence_change_during_save_rolls_back_report_and_verdict(self):
         folder = Path(self.new("小"))
         self.fill(folder, "小")

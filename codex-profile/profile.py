@@ -13,7 +13,58 @@ OUT = HOME/"AGENTS.override.md"
 START, END = "<!-- rulehub:begin -->", "<!-- rulehub:end -->"
 
 
-def build(data, reviewed=None, baseline=None):
+# 只有与已复核的精简模板对应的原文才允许压缩。正文变化时保留该分册全文。
+COMPACT = {
+    "00-core-digest": "618a318ceac499f7cec8e6baf0155561d120e7b87e594e1158e764450905fafe",
+    "competitive-collab": "e1d83687f960a781cf09a59eb204ba97a2cc82cc2669efe762099a901ca17cf9",
+    "prompt-optimize": "a04e1038852aca240fae53aa70494b3c82fcd31d7e99acde071b4cbf71d9e12f",
+    "reply-style-core": "fc878a465ba003809f29197999f1297e2ade7081a73fec02c0d799c0333f7b54",
+    "craft-excellence": "7e4bbbe038b5652ed5c58d1892d0c0418c0a5cd63e37e9341d67e2f589033ea1",
+    "code-first-facts": "581a040ebe9621aadad9101c4773570e71e29a0b3c7f0b6b2a4baa2d18566e38",
+}
+
+
+def required_java():
+    """Java 模板列出的必需分册必须齐全，另行登记的分册不占固定编号。"""
+    text = (HERE/"java.md").read_text()
+    names = {"rs-java-" + key for key in re.findall(r"\b(\d{2}-[a-z][a-z0-9-]*)\b", text)}
+    if "rs-java-12-pipeline" not in names:
+        raise ValueError("缺少 Java 流程入口")
+    return names
+
+
+def compose(block, names):
+    headers = list(re.finditer(r"^### ([a-z0-9-]+|按需技能)$", block, re.M))
+    if not headers or headers[-1][1] != "按需技能" or len({h[1] for h in headers}) != len(headers):
+        raise ValueError("常驻分册标题缺失或重名，请核对原文")
+    sections = {a[1]: block[a.end():b.start()].strip() for a,b in zip(headers,headers[1:])}
+    security = sections.pop("security-confidentiality", "")
+    if not security or any(not sections.get(key) for key in COMPACT):
+        raise ValueError("核心分册缺失，停止部署")
+    required = required_java()
+    missing = sorted(required.difference(names))
+    if missing:
+        raise ValueError("缺少 Java 路由 " + "、".join(missing))
+    parts = [(HERE/file).read_text().strip() for file in ("core.md", "java.md")]
+    extensions = [n for n in names if n.startswith("rs-java-") and n not in required]
+    if extensions:
+        parts.append("Java 扩展分册按触发条件读取 " + "、".join(extensions))
+    parts.append(security)
+    quality = sections["craft-excellence"]
+    code = re.search(r"(?ms)^## 代码规范\n.+?(?=^## |\Z)", quality)
+    if not code:
+        raise ValueError("未找到通用代码规范，停止部署")
+    for key, content in sections.items():
+        # 代码规范始终原样保留，只有准备省略的内容才需要与精简模板核对。
+        omitted = content[:code.start()] + content[code.end():] if key == "craft-excellence" else content
+        if digest(omitted.encode()) != COMPACT.get(key):
+            parts.append("### " + key + "\n" + content)
+        elif key == "craft-excellence":
+            parts.append(code.group().strip())
+    return "\n\n".join(parts)
+
+
+def build(data, reviewed=None, baseline=None, skills=None):
     text = data.decode("utf-8")
     if text.count(START) != 1 or text.count(END) != 1 or text.index(START) >= text.index(END):
         raise ValueError("原始入口标记不完整，未改动")
@@ -21,44 +72,36 @@ def build(data, reviewed=None, baseline=None):
     block = text[a:b]
     if digest(block.encode()) != (reviewed or (HERE/"reviewed.sha256").read_text().strip()):
         raise ValueError("原始规则已变化，请先恢复原版并重新核对，避免遗漏新约束")
-    names = re.findall(r"^- (rs-[a-z0-9-]+)：", block, re.M)
-    template = "\n\n".join((HERE/file).read_text().strip() for file in ("core.md","java.md")) + "\n\n{{SECURITY}}"
+    names = re.findall(r"^- (rs-[a-z0-9-]+)：", block.partition("### 按需技能\n")[2], re.M)
     if baseline is None:
         baseline = json.loads((HERE/"rules-baseline.json").read_bytes())
-    if (not isinstance(baseline, dict) or len(names) != len(baseline) or set(names) != set(baseline)
-            or sum(n.startswith("rs-java-") for n in names) != 12):
+    if not isinstance(baseline, dict) or len(names) != len(baseline) or set(names) != set(baseline):
         raise ValueError("原始规则目录与审核清单不一致")
     for name in names:
-        content = read(HOME/"skills"/name/"SKILL.md")
+        content = skills.get(name) if skills is not None else read(HOME/"skills"/name/"SKILL.md")
         if not content or digest(content) != baseline[name]:
             raise ValueError("分册缺失或与审核版本不一致，请用同版 rule-hub 同步后再试 "+name)
-        if name.startswith("rs-java-") and name[8:] not in template:
-            raise ValueError("缺少 Java 路由 "+name)
-    headers = list(re.finditer(r"^### ([a-z0-9-]+|按需技能)$", block, re.M))
-    sections = {a[1]: block[a.end():b.start()].strip() for a,b in zip(headers,headers[1:])}
-    security = sections.get("security-confidentiality","")
-    core = {"00-core-digest","competitive-collab","prompt-optimize","reply-style-core",
-            "craft-excellence","code-first-facts","security-confidentiality"}
-    if not core.issubset(sections):
-        raise ValueError("核心分册缺失，停止部署")
-    quality = sections["craft-excellence"]
-    code = re.search(r"(?ms)^## 代码规范\n.+?(?=^## |\Z)", quality)
-    if not code:
-        raise ValueError("未找到通用代码规范，停止部署")
-    template += "\n\n" + code.group().strip()
-    # 新增常驻分册保留原文，不能在精简入口里消失。
-    for key, content in sections.items():
-        if key not in core:
-            template += "\n\n### " + key + "\n" + content
-    if template.count("{{SECURITY}}")!=1 or not security:
-        raise ValueError("未找到完整的安全规则")
+    template = compose(block, names)
     if "产品需求说明书" not in text[:a] + text[b:]:
         template = "软件开发按产品需求说明书、接口文档、测试组织，无接口时注明不适用。\n\n" + template
-    body=(text[:a]+template.replace("{{SECURITY}}",security)+text[b:]).encode()
+    body=(text[:a]+template+text[b:]).encode()
     result = f"<!-- codex-profile-v4 {digest(body)} {digest(data)} -->\n".encode()+body
     if len(result)>32768:
         raise ValueError("超出入口大小预算")
     return result
+
+
+def candidate():
+    """只在内存核验调用方提交的生成内容，不读取或更新用户基线。"""
+    data = json.load(sys.stdin)
+    base = data["base"]
+    if base.count(START) != 1 or base.count(END) != 1:
+        raise ValueError("受管区边界无效")
+    block = base[base.index(START):base.index(END)+len(END)]
+    skills = {name: raw.encode() for name, raw in data["skills"].items()}
+    baseline = {name: digest(body) for name, body in skills.items()}
+    result = build(base.encode(), digest(block.encode()), baseline, skills)
+    print(len(result))
 
 
 def current():
@@ -87,13 +130,13 @@ def review(accept=""):
     if text.count(START) != 1 or text.count(END) != 1 or text.index(END) < text.index(START):
         raise ValueError("受管区标记损坏")
     block = text[text.index(START):text.index(END)+len(END)]
-    names = re.findall(r"^- (rs-[a-z0-9-]+)：", block, re.M)
+    names = re.findall(r"^- (rs-[a-z0-9-]+)：", block.partition("### 按需技能\n")[2], re.M)
     skills = {p.parent.name: read(p) for p in (HOME/"skills").glob("rs-*/SKILL.md")}
     if set(names) != skills.keys() or len(names) != len(skills):
         raise ValueError("技能清单与已安装分册不一致")
     baseline = {k: digest(v) for k, v in sorted(skills.items())}
     reviewed = digest(block.encode())
-    result = build(base, reviewed, baseline)
+    result = build(base, reviewed, baseline, skills)
     desired = {HERE/"reviewed.sha256": reviewed.encode(),
                HERE/"rules-baseline.json": (json.dumps(baseline,indent=2,ensure_ascii=False)+"\n").encode()}
     before = {p: read(p) for p in desired}
@@ -197,6 +240,9 @@ def run(action):
 
 if __name__=="__main__":
     try:
+        if sys.argv[1:] == ["candidate"]:
+            candidate()
+            sys.exit(0)
         if sys.argv[1:2] == ["review"]:
             if len(sys.argv)==2:
                 review()

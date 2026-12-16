@@ -869,7 +869,7 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         got = self.gate(base + [SAY("全部通过")])
         self.assertIn("有测试", got["reason"])
         ok = [U("改"), USE("1", "Edit", file_path=self.code), RES("1"),
-              USE("2", "Bash", command="python3 -m unittest discover"), RES("2"), SAY("全部通过")]
+              USE("2", "Bash", command="python3 -m unittest discover"), RES("2", "Ran 2 tests in 1s\nOK"), SAY("全部通过")]
         self.assertIsNone(self.gate(ok))
 
     def test_all_pass_claim_rejects_subset_skipped_and_other_project(self):
@@ -885,7 +885,7 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         location = os.path.join(self.proj, "src/main/java/App.java")
         os.makedirs(os.path.join(self.proj, "src/test/java"))
         turn = [U("修改"), USE("1","Edit",file_path=location), RES("1"),
-                USE("2","Bash",command="./gradlew check",workdir=self.proj), RES("2"), SAY("测试全部通过")]
+                USE("2","Bash",command="./gradlew check",workdir=self.proj), RES("2", "4 tests completed"), SAY("测试全部通过")]
         self.assertIsNone(self.gate(turn))
 
     def test_zero_exit_does_not_hide_zero_or_failed_tests(self):
@@ -905,7 +905,7 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
     def test_project_bound_full_suite(self):
         for path, blocked in [(self.proj, False), (self.tmp.name, True)]:
             turn = [U("修改"), USE("1","Edit",file_path=self.code), RES("1"),
-                    USE("2","Bash",command="pytest",workdir=path), RES("2"), SAY("测试全部通过")]
+                    USE("2","Bash",command="pytest",workdir=path), RES("2", "2 passed"), SAY("测试全部通过")]
             self.assertEqual(bool(self.gate(turn)),blocked)
 
     def test_failed_or_pending_test_result_does_not_prove_a_pass(self):
@@ -915,7 +915,7 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         failure["message"]["content"][0]["is_error"] = True
         for extra in [[], [failure], [RES("other")]]:
             self.assertIn("成功", self.gate(base + extra + [SAY("测试通过")])["reason"])
-        later = [failure, USE("3", "Bash", command="python3 -m unittest discover"), RES("3")]
+        later = [failure, USE("3", "Bash", command="python3 -m unittest discover"), RES("3", "Ran 2 tests in 1s\nOK")]
         self.assertIsNone(self.gate(base + later + [SAY("测试通过")]))
 
     def test_codex_patch_and_build_results_are_bound_to_the_current_turn(self):
@@ -929,7 +929,7 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         final = row("message", role="assistant", content=[{"type":"output_text", "text":"测试通过"}])
         base = [begin, edit, edited, check]
         for code in (1, 0):
-            output = row("function_call_output", call_id="t", output=f"Process exited with code {code}\nOutput:\nfixture")
+            output = row("function_call_output", call_id="t", output=f"Process exited with code {code}\nOutput:\n2 passed")
             result = self.gate(base + [output, final])
             if code:
                 self.assertIn("成功", result["reason"])
@@ -938,13 +938,48 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         self.assertIn("没有调用", self.gate(base + [output, final, begin, final])["reason"])
         running = row("function_call_output", call_id="t", output="Process running with session ID 7")
         poll = row("function_call", name="write_stdin", call_id="poll", arguments='{"session_id":7}')
-        end = row("function_call_output", call_id="poll", output="Process exited with code 0\nOutput:\nOK")
+        end = row("function_call_output", call_id="poll", output="Process exited with code 0\nOutput:\n2 passed")
         self.assertIsNone(self.gate(base + [running, poll, end, final]))
+
+        running["payload"]["output"] += "\nOutput:\n1 skipped"
+        self.assertIsNotNone(self.gate(base + [running, poll, end, final]))
+
+    def test_corroborate_test_claim_with_counts_and_scope(self):
+        cases = [
+            ("python3 -m unittest discover", "Ran 10 tests in 1s\nOK (skipped=2)", False),
+            ("pytest", "", False), ("pytest", "ok", False), ("pytest", "0 passed", False),
+            ("pytest", "FAILED\n4 passed", False), ("npm test", "Tests: 0 total", False),
+            ("npm test", "Tests: 1 pending, 2 passed, 3 total", False),
+            ("./gradlew test", "> Task :test NO-SOURCE\nBUILD SUCCESSFUL", False),
+            ("go test ./...", "?  module  [no test files]", False),
+            ("go test ./pkg/one", "ok module/pkg/one 1s", False),
+            ("cargo test one", "test result: ok. 1 passed; 0 failed; 0 ignored; 12 filtered out", False),
+            ("mvn test -Dsurefire.excludes=**/SlowTest.java", "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0", False),
+            ("pytest -q", "===== 23 passed in 0.4s =====", True),
+            ("python3 -B -m unittest discover -s tests", "Ran 1 test in 0.1s\n\nOK", True),
+            ("npm test", "Tests: 3 passed, 3 total", True), ("pnpm test", "Tests  5 passed (5)", True),
+            ("go test ./...", "? module/doc [no test files]\nok  module/pkg  0.12s", True),
+            ("cargo test", "test result: ok. 12 passed; 0 failed; 0 ignored; 0 filtered out", True),
+            ("./gradlew test", "4 tests completed, 0 failed", True),
+            ("mvn verify", "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0", True),
+        ]
+        for cmd, output, accepted in cases:
+            with self.subTest(cmd=cmd, output=output):
+                turn = [U("改"), USE("1", "Edit", file_path=self.code), RES("1"),
+                        USE("2", "Bash", command=cmd, workdir=self.proj), RES("2", output), SAY("测试全部通过")]
+                self.assertEqual(self.gate(turn) is None, accepted)
 
     def test_non_code_edits_and_stop_hook_active_pass(self):
         memo = os.path.join(self.tmp.name, "memory", "x.md")
         self.assertIsNone(self.gate([U("记一下"), USE("1", "Write", file_path=memo), RES("1"), SAY("已完成")]))
         self.assertIsNone(self.gate([U("x"), SAY("已验证通过")], active=True))
+
+    def test_test_claim_without_a_known_root_still_needs_test_evidence(self):
+        other = os.path.join(self.tmp.name, "unknown", "app.py")
+        turn = [U("修改"), USE("1", "Write", file_path=other), RES("1"),
+                USE("2", "Bash", command="pytest", workdir=os.path.dirname(other))]
+        for output, blocked in [("", True), ("10 passed", False), ("8 passed, 2 skipped", True)]:
+            self.assertEqual(bool(self.gate(turn + [RES("2", output), SAY("测试已通过")])), blocked)
 
     def test_switches(self):
         entries = [U("x"), SAY("已验证通过")]

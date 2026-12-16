@@ -2,7 +2,10 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
+import subprocess
+import sys
 
 from . import files
 
@@ -65,6 +68,22 @@ def render_claude(rules):
 
 def render_codex(rules):
     return {f"skills/{sid(r)}/SKILL.md": skill(r, True, 500) for r in rules if r.kind != "always"}
+
+
+def profile_size(base, rendered):
+    """完整 Mac 发行版用同版编译器检查候选。独立插件和其他平台不假定已安装 V4。"""
+    driver = Path(__file__).resolve().parents[1]/"codex-profile/profile.py"
+    if sys.platform != "darwin" or not driver.is_file() or "### 00-core-digest\n" not in base:
+        return None
+    skills = {Path(k).parent.name: text for k, text in rendered.items() if k.endswith("/SKILL.md")}
+    try:
+        result = subprocess.run([sys.executable, "-B", driver, "candidate"], capture_output=True,
+                                input=json.dumps({"base": base, "skills": skills}).encode(), timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        raise GuardError("V4 候选入口未完成编译，未批准写入") from None
+    if result.returncode or not result.stdout.strip().isdigit():
+        raise GuardError("V4 候选入口未通过，请核对分册、模板、必需路由和入口大小")
+    return int(result.stdout)
 
 
 def agents_block(rules):
@@ -198,6 +217,8 @@ def prepare(root, rendered, force=False, block=None):
         before[path] = files.read(path)
         current = (before[path] or b"").decode()
         updates[path] = agents_text(current, block, force, previous_block).encode()
+        if (Path(root)/"AGENTS.override.md").is_file():
+            profile_size(updates[path].decode(), rendered)
         report["agents"] = updates[path] != before[path]
     units = {rel: sha(c) for rel, c in rendered.items()}
     if block:

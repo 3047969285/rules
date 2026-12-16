@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -252,7 +253,7 @@ class TaskCommandTests(PipelineBase):
         state["files_written"] = [self.src(), os.path.join(self.tmp.name, "foreign.java")]
         state["reason"] = "sensitive-reason"
         with mock.patch.object(task, "run_record", return_value={"cmd":"raw-shell", "exit":0, "tail":"private-output"}), \
-             mock.patch.object(task.subprocess, "run", side_effect=AssertionError("no global diff")):
+             mock.patch.object(subprocess, "run", side_effect=AssertionError("no global diff")):
             packet = task.stage_prompt(path, state, "impl")
         self.assertIn("OrderController.java", packet)
         self.assertIn("[已脱敏]", packet)

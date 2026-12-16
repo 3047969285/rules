@@ -14,9 +14,9 @@ JAVA_CALL = re.compile(r"(?:(?:\bthis\s*\.\s*)|(\.)\s*|(?<![\w$]))([\w$]+)\s*\("
 JAVA_CONTROL = re.compile(r"\b(if|while|for|catch|switch|case)\b|[{};()]|"
                           r"\b([\w$]+)\s*(?:\.|::)\s*([\w$]+)(?=\s*(?:\(|[,)]))")
 STORE = re.compile(r"(?:\w*(?:Mapper|Repository|Dao|DAO)|mapper|repository|dao|jdbcTemplate)")
-READ = re.compile(r"(?:select|find|count|query|exists|getBy|listBy)\w*")
+READ = re.compile(r"(?:select|find|count|query|exists|get\w*By|listBy)\w*")
 WRITE = re.compile(r"(?:insert|update|delete|save|remove|upsert|batchUpdate|batchInsert)"
-                   r"(?:All|Batch\w*|By\w*|Selective|OrUpdate\w*|AndFlush|InBatch)?")
+                   r"(?:All|Batch\w*|By\w*|Selective|OrUpdate\w*|AndFlush|InBatch|Status\w*|State\w*)?")
 ITERATOR = re.compile(r"\.\s*(forEach(?:Ordered)?|map(?:To\w+)?|flatMap|filter|peek|anyMatch|allMatch|noneMatch)\s*$")
 STREAM = re.compile(r"(?:\.\s*(?:parallelStream|stream)\s*\(|\bStream\s*\.|\b\w*[sS]tream\s*\.)")
 DECLARATION = re.compile(r"(?:^|[;{}(])\s*(?:final\s+)?[\w$.]+(?:<[^;{}=]+>)?"
@@ -34,7 +34,7 @@ def complexity(branches, depth):
 
 def python_loop(parent, child):
     if isinstance(parent, PY_LOOPS):
-        return child in parent.body
+        return child in parent.body or (isinstance(parent, ast.While) and child is parent.test)
     if isinstance(parent, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
         return child is not parent.generators[0]
     return isinstance(parent, ast.comprehension) and child in parent.ifs
@@ -123,7 +123,7 @@ def iteration_argument(source, offset):
 
 
 def java_structure(owner, clean, start, newlines):
-    """区分循环头与循环体。回调在参数右括号处结束，后续语句不受影响。"""
+    """while 条件和传统 for 后两段会重复执行，初始化和增强 for 的取数只执行一次。"""
     notes, blocks, arguments = [], [], []
     branches = depth = deepest = loops = 0
     pending = None
@@ -134,7 +134,9 @@ def java_structure(owner, clean, start, newlines):
             loop = loops or any(arguments) or (not arguments and pending in ("for", "while"))
             notes.extend((line, msg) for msg in java_calls(owner, receiver, method, loop))
         elif token[0] == "(":
-            arguments.append(iteration_argument(clean, token.start()))
+            arguments.append((not arguments and pending == "while") or iteration_argument(clean, token.start()))
+        elif token[0] == ";" and pending == "for" and len(arguments) == 1:
+            arguments[-1] = True
         elif token[0] == ")" and arguments:
             arguments.pop()
         elif word:

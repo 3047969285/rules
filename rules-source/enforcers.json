@@ -63,7 +63,7 @@
   "craft-excellence": {
     "hooks": [
       "stop_gate: Java 编译",
-      "evidence_gate(结束前): 有测试的项目改代码后必须跑过测试",
+      "evidence_gate(结束前): 按工程核对本轮全套命令、退出状态和实际测试结果",
       "rule_review(仅本轮获授权后外部复核): 声称完成是否有对应验证",
       "rulehub quality: 函数长度、分支、类和形参规模。Java 与 Python 另提示相似、转发、零碎拆分与循环数据访问",
       "evidence_gate(结束提示): 成功编辑且位于当前目录内的支持源码，不自动拆分或合并",
@@ -146,7 +146,7 @@
   "java-12-pipeline": {
     "hooks": [
       "stage_gate 检查接口、事务、Mapper 变更与阶段，核对已审文档和工程相对路径",
-      "rulehub task 核对红绿结果、评审材料与报告版本，支持重开阶段、升级任务和按会话限时跳过"
+      "rulehub task 核对红绿结果、评审材料与报告版本，终审核对实现评审和源码摘要，支持重开阶段、升级任务和按会话限时跳过"
     ],
     "manual": "难度判断是否合理靠评审员抽查"
   },
@@ -158,7 +158,7 @@
   },
   "rule-maintenance": {
     "hooks": [
-      "rulehub add 预览重复条款、预算及三端变动，rulehub sync 写入前核对规则源版本"
+      "rulehub add 预览条款、预算及三端变动，完整 Mac 版编译 V4 候选入口，rulehub sync 写入前核对规则源版本"
     ],
     "manual": "复核同义约束、触发范围、冲突、实际入口和验收证据"
   },

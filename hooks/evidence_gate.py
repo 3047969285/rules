@@ -8,19 +8,19 @@ import sys
 from _cfg import changes, enabled, log_violation, reviewers, trial
 from rulehub.experiment import VERDICT_HINT
 from rulehub import preflight
-from rulehub.verification import incomplete, is_source, project_root, suite
+from rulehub.verification import confirmed_result, is_source, project_root, suite
 from _secrets import redact
 from stop_gate import obj, outcome
 from rulehub.review_run import ask_reviewer, extract_json
 from rulehub.reviewer import IDS, instructions
 
-CLAIM = re.compile(r"已实测|实测(?:通过|过|结果|确认|有效)|经实测|验证通过|已验证|测试(?:全部)?通过|全部通过|全过|都通过|编译通过|已拦截|都被拦|已生效|运行正常|已跑通|跑通了|已修复|已完成|搞定了?")
+CLAIM = re.compile(r"已实测|实测(?:通过|过|结果|确认|有效)|经实测|验证通过|已验证|测试(?:已|全部|全部已|均已|都)?通过|全部通过|全过|都通过|编译通过|已拦截|都被拦|已生效|运行正常|已跑通|跑通了|已修复|已完成|搞定了?")
 NEGATION = re.compile(r"[未没不无]")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 CODE_EXT = (".py", ".java", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json", ".toml", ".yml", ".yaml", ".xml", ".sh", ".mdc",
             ".html", ".css", ".swift", ".kt", ".go", ".rs", ".c", ".cpp", ".h", ".sql", ".gradle")
 TEST_CMD = re.compile(r"unittest|pytest|py\.test|\bmvnw?\b.*\b(?:test|verify|install|package)\b|\bgradlew?\b.*\b(?:test|check|build)\b|"
-                      r"\bnpm (?:run )?test|\byarn test|\bpnpm test|go test|cargo test|swift test|xcodebuild.*\btest\b")
+                      r"\b(?:npm|yarn|pnpm) (?:run |run-script )?test|go test|cargo test|swift test|xcodebuild.*\btest\b")
 KEY_LINE = re.compile(r"Ran \d+ tests?|^OK\b|FAILED|passed|failed|Error|Traceback|✔|✘|错误|失败")
 SYNTHETIC = ("Stop hook feedback", "<system-reminder>", "[Request interrupted")
 
@@ -74,7 +74,8 @@ def codex_turn(payloads, cwd, last):
                 sessions[running[1]] = ref
             elif outcome(item) is True:
                 succeeded.add(ref)
-            results[ref] = output
+            payload = obj(output).get("output", output)
+            results[ref] = (results.get(ref, "") + "\n" + str(payload)).strip()
     uses = [u for u in uses if u["name"] != "Edit" or u["id"] in succeeded]
     return prompt, uses, results, last or final, succeeded
 
@@ -155,6 +156,8 @@ def evidence_problem(uses, final, succeeded, results):
         location = edit["input"]["file_path"]
         root = project_root(location, tests=True)
         java = is_source(location)
+        if not root and tests_claimed and os.path.isabs(location):
+            root = os.path.dirname(os.path.realpath(location))
         if root and (tests_claimed or not java or root in relevant):
             relevant[root] = index
     for root, index in relevant.items():
@@ -170,10 +173,10 @@ def evidence_problem(uses, final, succeeded, results):
             whole, directory = suite(command, cwd)
             if directory == root or (directory is None and not cwd and len(relevant) == 1):
                 uid = call.get("id")
-                found = whole and uid in succeeded and not incomplete(results.get(uid, ""))
+                found = whole and uid in succeeded and confirmed_result(command, results.get(uid, ""))
         if not found:
             return "craft-excellence", ("改动工程有测试，缺少对应的全套测试成功记录。"
-                                        "零用例、跳过、过滤或其他工程的成功均不能证明本工程全部通过。")
+                                        "请核对实际通过数量与运行范围。空输出、跳过、过滤或其他工程的成功均不能证明本工程全部通过。")
     return None
 
 

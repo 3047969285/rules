@@ -3,11 +3,11 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import time
 from pathlib import Path
 from . import files
-from .verification import MARKERS, fresh_reports, incomplete, is_source, is_test_file, project_root, suite, totals
+from .verification import is_source, is_test_file, project_root
+from .test_runs import execute, project_id, run_record, source_digest
 
 from .config import config, enabled, log_violation, reviewers
 from . import review_run
@@ -256,21 +256,6 @@ def next_stage(state):
     return next((s for s in STAGES[state["level"]] if s not in state["stages"]), None)
 
 
-def source_digest(project):
-    """测试报告和构建产物不参与，捕获 Hook 之外的源码、测试和构建文件变化。"""
-    h = hashlib.sha256()
-    for root, dirs, names in os.walk(project):
-        dirs[:] = sorted(d for d in dirs if d not in {".git","target","build","node_modules",".gradle",".idea"})
-        for name in sorted(names):
-            if not (name.endswith((".java",".kt",".xml",".yml",".yaml",".properties",".sql",".gradle",".kts")) or name in MARKERS):
-                continue
-            p = Path(root)/name
-            if not p.is_symlink():
-                h.update(os.path.relpath(p, project).encode())
-                h.update(hashlib.sha256(p.read_bytes()).digest())
-    return h.hexdigest()
-
-
 def check_previous(tpath, state):
     for stage in state["stages"]:
         if stage in ARTIFACT and state["reviews"].get(stage, {}).get("stamp") != stamp(tpath, state, stage):
@@ -319,60 +304,14 @@ def stamp(tpath, state, stage):
 
 
 def record_run(tpath, kind, cmd, cwd):
-    state = load_state(tpath)
+    """只有当前任务可以登记本工程的测试，执行期间不接受其他阶段替换任务。"""
+    path = files.child(tpath, "state.json")
+    original = files.read(path)
+    state = json.loads(original or b"{}")
+    if kind not in ("green", "red") or state.get("project") != os.path.realpath(cwd):
+        raise TaskError("当前任务与测试工程不一致")
     check_previous(tpath, state)
-    path = Path(tpath)/(kind + ".json")
-    full, target = suite(cmd, cwd, java_only=True)
-    current = source_digest(cwd)
-    token = time.time_ns()
-    pending = json.dumps({"time": token, "pending": True}).encode()
-    files.commit({path: files.read(path)}, {path: pending})
-    if kind == "green" and (not full or target != os.path.realpath(cwd)):
-        raise TaskError("绿阶段要求本工程的独立全套测试命令，不能跳过、过滤或切换工程")
-    if kind == "red" and target != os.path.realpath(cwd):
-        raise TaskError("红阶段需要当前工程的测试命令")
-    try:
-        r = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=900)
-    except subprocess.TimeoutExpired:
-        raise TaskError("测试命令超过 900 秒，之前的记录已失效")
-    output = r.stdout + r.stderr
-    out = review_run.redact(output)[-1500:]
-    counts = totals(output)
-    if kind == "red" and r.returncode == 0:
-        raise TaskError("红阶段要求测试先失败，但命令成功了。")
-    if kind == "red" and (r.returncode in (126,127) or not re.search(
-            r"(?i)assertion|failures?:\s*[1-9]|tests? failed|compilation error|cannot find symbol|test.*failed", output)):
-        raise TaskError("未发现可复核的测试失败依据，检查命令和环境")
-    if kind == "green":
-        if r.returncode != 0 or incomplete(output):
-            raise TaskError(f"全套测试失败、跳过或未执行，命令退出码 {r.returncode}\n" + out)
-        counts = counts or fresh_reports(cwd, token)
-        if not counts or counts["failed"] or counts["skipped"] or counts["passed"] <= 0:
-            raise TaskError("未确认本轮有效测试数量，请核对测试输出和本次生成的 JUnit 报告")
-    if current != source_digest(cwd):
-        raise TaskError("测试过程中源码发生变化，请重新运行")
-    data = dict(cmd=review_run.redact(cmd), exit=r.returncode, tail=out, time=time.time(),
-                project=sha(os.path.realpath(cwd)), digest=current, full=full, totals=counts)
-    files.commit({path: pending}, {path: json.dumps(data, ensure_ascii=False, indent=1).encode()})
-    return r.returncode, out
-
-
-def run_record(tpath, kind):
-    try:
-        data = json.loads(read(os.path.join(tpath, kind + ".json")))
-        if not isinstance(data, dict) or data.get("pending") or type(data.get("exit")) is not int:
-            return None
-        if kind == "green":
-            state = load_state(tpath)
-            counts = data.get("totals") or {}
-            if not isinstance(counts, dict) or counts.get("failed") or counts.get("skipped") or not counts.get("passed"):
-                return None
-            if not data.get("full") or data.get("project") != sha(os.path.realpath(state["project"])) or (
-                    data.get("digest") != source_digest(state["project"])):
-                return None
-        return data
-    except ValueError:
-        return None
+    return execute(tpath, kind, cmd, cwd, original)
 
 
 def stage_prompt(tpath, state, stage):
@@ -418,6 +357,8 @@ def stage_inputs(tpath, stage, *, advancing=False):
     inputs = [ARTIFACT[s] for s in [*state["stages"], stage] if s in ARTIFACT]
     if stage in ("tests", "impl", "final"):
         inputs.extend(("red.json", "green.json"))
+    if stage == "final":
+        inputs.append("reviews/impl.md")
     inputs.append(f"reviews/{stage}.md")
     for name in inputs:
         path = files.child(tpath, name)
@@ -430,7 +371,7 @@ def stage_inputs(tpath, stage, *, advancing=False):
     if stage == "tests":
         red = run_record(tpath, "red") or {}
         project = os.path.realpath(state["project"])
-        if not original[Path(tpath)/"red.json"] or not red.get("exit") or red.get("project") != sha(project):
+        if not original[Path(tpath)/"red.json"] or not red.get("exit") or red.get("project") != project_id(project):
             raise TaskError("测试阶段需要当前工程的红的记录，请重新执行 rulehub task red")
         if red.get("digest") != source_digest(project):
             raise TaskError("测试阶段需要当前工程和版本的红的记录，请重新执行 rulehub task red")
@@ -440,6 +381,12 @@ def stage_inputs(tpath, stage, *, advancing=False):
         if not green or green["exit"] != 0 or green["time"] < state["last_source_write"]:
             raise TaskError("需要在最后一次修改源码之后有一次绿的全套测试记录：rulehub task green --cmd \"<测试命令>\"")
         digest = green["digest"]
+        if stage == "final":
+            impl = state["reviews"].get("impl", {})
+            report = original[Path(tpath)/"reviews/impl.md"]
+            if (impl.get("verdict") not in ("pass", "skipped") or impl.get("source_digest") != digest
+                    or not report or impl.get("report_digest") != hashlib.sha256(report).hexdigest()):
+                raise TaskError("实现评审与当前版本不一致，请执行 rulehub task reopen impl，重新测试并复核实现")
     return state, original, digest
 
 
@@ -477,6 +424,8 @@ def review(tpath, stage, *, allow_external=False, local=None, note=""):
     if digest and digest != source_digest(state["project"]):
         raise TaskError("评审期间源码或测试已改变，请重新测试和评审")
     rec.update(time=time.time(), stamp=reviewed)
+    if stage == "impl":
+        rec["source_digest"] = digest
     if stage == "tests":
         rec["red_stamp"] = hashlib.sha256(original[Path(tpath)/"red.json"]).hexdigest()
     report = [f"# {stage} 评审：{rec['verdict']}（{rec['model']}）", ""]

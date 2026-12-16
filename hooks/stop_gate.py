@@ -3,12 +3,11 @@
 import json
 import os
 import re
-import shlex
 import sys
 
 from _cfg import enabled, in_scope, log_violation, trial
 
-from rulehub.verification import is_source, project_root
+from rulehub.verification import is_source, java_target, parse_command, project_root
 PATCH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.M)
 BUILD = re.compile(r"(?:mvnw?|gradlew?)(?:\.cmd|\.bat)?$")
 GOALS = {"compile", "test", "package", "verify", "install", "build", "compileJava", "classes"}
@@ -16,42 +15,13 @@ GOALS = {"compile", "test", "package", "verify", "install", "build", "compileJav
 
 def build_project(command, cwd):
     """识别一个独立构建命令。复合命令的退出码可能来自其它程序，不充当成功证据。"""
-    if isinstance(command, list):
-        if not all(isinstance(arg, str) for arg in command):
-            return None
-        command = command[-1] if len(command) == 3 and command[1] in ("-c", "-lc") else shlex.join(command)
-    if not isinstance(command, str) or "\n" in command.strip() or "\x00" in command:
+    exe, args, cwd = parse_command(command, cwd)
+    if not BUILD.fullmatch(exe) or not cwd:
         return None
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        args = list(lexer)
-    except ValueError:
+    if any(a in ("--version", "-v", "--help", "-h", "--dry-run", "--fail-never", "-fn", "-m") for a in args):
         return None
-    if len(args) > 3 and args[0] == "cd" and args[2] == "&&":
-        cwd = os.path.join(cwd, os.path.expanduser(args[1]))
-        args = args[3:]
-    while args and re.match(r"^[a-zA-Z_]\w*=", args[0]):
-        args.pop(0)
-    if not args or not BUILD.fullmatch(os.path.basename(args[0])):
-        return None
-    if any(re.fullmatch(r"[();&|<>]+", a) or a in ("--version", "-v", "--help", "-h", "--dry-run",
-                                                   "--fail-never", "-fn", "-m") for a in args):
-        return None
-    maven = os.path.basename(args[0]).startswith("mvn")
-    options = ("-f", "--file") if maven else ("-p", "--project-dir")
-    goal = False
-    rest = iter(args[1:])
-    for arg in rest:
-        option, sep, value = arg.partition("=")
-        if option in options:
-            target = value if sep else next(rest, "")
-            if not target:
-                return None
-            cwd = os.path.join(cwd, os.path.expanduser(target))
-        elif arg in GOALS:
-            goal = True
-    return project_root(cwd) if goal else None
+    goal, cwd = java_target(exe, args, cwd, GOALS)
+    return project_root(cwd) if goal and cwd else None
 
 
 def obj(value):

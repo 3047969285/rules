@@ -15,6 +15,34 @@ from rulehub import frontend
 
 
 class CodeRules(unittest.TestCase):
+    def test_anonymous_method_and_python_lambda_limits(self):
+        for n in (60, 61):
+            java = ("class A {\n private final Runnable task = new Runnable() {\n"
+                    " @Override\n public void run() {\n" + "   process();\n"*(n-2) + " }\n };\n}")
+            py = "compute = lambda x: (\n" + "    x +\n"*(n-2) + "    0)\n"
+            for code, ext in [(java, ".java"), (py, ".py")]:
+                with self.subTest(ext=ext, n=n):
+                    out = self.report(code, ext, status=int(n>60))
+                    self.assertIn("1 个函数", out)
+                    if n == 61:
+                        self.assertIn("61 行", out)
+
+    def test_repeatable_conditions_are_not_setup_expressions(self):
+        template = "class OrdersService { void run() { %s } }"
+        for stmt in ("while (mapper.countAll() > 0) { process(); }",
+                     "for(int i=0; i < mapper.countAll(); i++) process(i);",
+                     "for(int i=0; i < n; i=mapper.findNext(i)) process(i);",
+                     "for (int id : ids) { userDao.getUserById(id); }"):
+            with self.subTest(stmt=stmt):
+                self.assertIn("循环查询", self.report(template % stmt))
+        for stmt in ("for (int i=mapper.countAll();i>0;i--) process(i);",
+                     "for (Row r:mapper.selectList(q)) use(r);", "while(valid()) { work(); } mapper.countAll();"):
+            self.assertNotIn("循环查询", self.report(template % stmt))
+        self.assertIn("循环写入", self.report(template % "for (Row r:rows) orderMapper.updateStatus(r);"))
+        self.assertNotIn("循环写入", self.report(template % "for (Row r:rows) orderMapper.updateDto(r);"))
+        self.assertIn("循环查询", self.report("def run():\n    while cursor.query(q): work()", ".py"))
+        self.assertNotIn("循环查询", self.report("def run():\n    for x in cursor.query(q): work(x)", ".py"))
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
