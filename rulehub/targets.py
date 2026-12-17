@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from . import files
+from .reviewer import render_agents
 
 PREFIX = "rs-"
 BANNER = "<!-- rulehub:generated 请改规则源 勿手改 -->"
@@ -108,6 +109,14 @@ def render_cursor(rules):
 def render_paste(rules):
     body = "\n\n".join(f"【{r.id}】\n{r.body.strip()}" for r in rules if r.kind == "always")
     return {"rulehub/user-rules-paste.txt": "# 粘贴到 Cursor Settings → Rules → User Rules\n\n" + body + "\n"}
+
+
+def user_files(target, rules, models):
+    """同步和离线包共用用户文件。项目规则与需合并的入口由目标端单独放置。"""
+    if target == "claude":
+        return render_claude(rules)
+    render = {"codex": render_codex, "cursor": render_paste}[target]
+    return {**render(rules), **render_agents(target, models)}
 
 
 def validate(rel, content):

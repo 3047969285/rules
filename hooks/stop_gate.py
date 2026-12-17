@@ -7,20 +7,27 @@ import sys
 
 from _cfg import changes, enabled, in_scope, log_violation, trial
 
-from rulehub.verification import is_source, java_target, parse_command, project_root
-BUILD = re.compile(r"(?:mvnw?|gradlew?)(?:\.cmd|\.bat)?$")
-GOALS = {"compile", "test", "package", "verify", "install", "build", "compileJava", "classes"}
+from rulehub.verification import build_project, is_source, project_root
+
+SYNTHETIC = ("Stop hook feedback", "<system-reminder>", "[Request interrupted")
 
 
-def build_project(command, cwd):
-    """识别一个独立构建命令。复合命令的退出码可能来自其它程序，不充当成功证据。"""
-    exe, args, cwd = parse_command(command, cwd)
-    if not BUILD.fullmatch(exe) or not cwd:
-        return None
-    if any(a in ("--version", "-v", "--help", "-h", "--dry-run", "--fail-never", "-fn", "-m") for a in args):
-        return None
-    goal, cwd = java_target(exe, args, cwd, GOALS)
-    return project_root(cwd) if goal and cwd else None
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text")
+
+
+def is_real_user(entry):
+    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSynthetic"):
+        return False
+    content = obj(entry.get("message")).get("content")
+    if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+        return False
+    text = text_of(content)
+    return bool(text.strip()) and not text.startswith(SYNTHETIC)
 
 
 def obj(value):
@@ -30,6 +37,13 @@ def obj(value):
         except (ValueError, RecursionError):
             return {}
     return value if isinstance(value, dict) else {}
+
+
+def running_session(output):
+    """只识别工具头中的异步会话，忽略程序打印的同名标记。"""
+    header = str(output)[:512].split("Output:", 1)[0]
+    match = re.search(r"^Process running with session ID (\d+)", header, re.M)
+    return match[1] if match else None
 
 
 def outcome(block):
@@ -115,9 +129,7 @@ def pending(lines, cwd):
         content = obj(entry.get("message")).get("content")
         blocks = content if isinstance(content, list) else []
         if (event in ("task_started", "user_message") or (event == "message" and payload.get("role") == "user")
-                or (entry.get("type") == "user" and (blocks or isinstance(content, str) and content.strip())
-                    and not entry.get("isMeta") and not entry.get("isSynthetic")
-                    and not any(obj(b).get("type") == "tool_result" for b in blocks))):
+                or is_real_user(entry)):
             turn = BuildEvidence()
         if entry.get("type") in ("event_msg", "response_item"):
             blocks = [payload]
@@ -132,10 +144,9 @@ def pending(lines, cwd):
                 ref = turn.polls.get(uid, uid)
                 if ref not in turn.events:
                     continue
-                output = block.get("output", "")
-                running = re.search(r"^Process running with session ID (\d+)", str(output)[:512].split("Output:", 1)[0], re.M)
+                running = running_session(block.get("output", ""))
                 if running:
-                    turn.sessions[running[1]] = ref
+                    turn.sessions[running] = ref
                 elif ref not in turn.results or turn.results[ref] is None:
                     turn.results[ref] = outcome(block)
                 continue

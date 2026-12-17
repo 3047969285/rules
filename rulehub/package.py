@@ -5,7 +5,6 @@ import shutil
 import tempfile
 
 from . import targets as T
-from .reviewer import render_agents
 
 MARKER = ".rulehub-package.json"
 PLATFORMS = ("Mac", "Windows")
@@ -40,70 +39,44 @@ def _platform_readme(platform):
 
 
 def _install_readme(platform, target):
-    if platform == "Mac":
-        if target == "codex":
-            return (
-                "# Codex 安装\n\n"
-                "将 `skills/` 和 `agents/` 合并到 `$CODEX_HOME`，未设置时使用 `~/.codex/`。\n\n"
-                "打开 `AGENTS.rulehub.md`，只把 `<!-- rulehub:begin -->` 至 `<!-- rulehub:end -->` 的区块合并到 `$CODEX_HOME/AGENTS.md`；保留现有文件的其它内容。\n"
-            )
-        if target == "claude":
-            return (
-                "# Claude Code 安装\n\n"
-                "将 `rules/` 和 `skills/` 合并到 `~/.claude/` 对应目录。保留其它个人规则、设置和技能。\n"
-            )
-        return (
-            "# Cursor 安装\n\n"
-            "把 `rules/` 合并到项目 `.cursor/rules/`，把 `agents/` 合并到项目 `.cursor/agents/`。\n\n"
-            "`rulehub/user-rules-paste.txt` 是用户级规则稿；按文件说明粘贴到 Cursor Settings → Rules → User Rules。\n"
-        )
+    windows = platform == "Windows"
+    home = "%USERPROFILE%\\" if windows else "~/"
+    sep = "\\" if windows else "/"
+    suffix = "（Windows）" if windows else ""
     if target == "codex":
-        return (
-            "# Codex 安装（Windows）\n\n"
-            "将 `skills/` 和 `agents/` 合并到 `%CODEX_HOME%`；未设置该变量时使用 `%USERPROFILE%\\.codex\\`。\n\n"
-            "打开 `AGENTS.rulehub.md`，只把 `<!-- rulehub:begin -->` 至 `<!-- rulehub:end -->` 的区块合并到目标 `AGENTS.md`；保留现有文件的其它内容。\n"
-        )
+        codex = "%CODEX_HOME%" if windows else "$CODEX_HOME"
+        return (f"# Codex 安装{suffix}\n\n"
+                f"将 `skills/` 和 `agents/` 合并到 `{codex}`，未设置时使用 `{home}.codex{sep}`。\n\n"
+                "打开 `AGENTS.rulehub.md`，只把 `<!-- rulehub:begin -->` 至 `<!-- rulehub:end -->` "
+                "的区块合并到该目录的 `AGENTS.md`，保留其它内容。\n")
     if target == "claude":
-        return (
-            "# Claude Code 安装（Windows）\n\n"
-            "将 `rules/` 和 `skills/` 合并到 `%USERPROFILE%\\.claude\\` 对应目录。保留其它个人规则、设置和技能。\n"
-        )
-    return (
-        "# Cursor 安装（Windows）\n\n"
-        "把 `rules/` 合并到项目 `.cursor\\rules\\`，把 `agents/` 合并到项目 `.cursor\\agents\\`。\n\n"
-        "`rulehub/user-rules-paste.txt` 是用户级规则稿；按文件说明粘贴到 Cursor Settings → Rules → User Rules。\n"
-    )
-
-
-def _render_target(target, rules, models):
-    if target == "codex":
-        files = T.render_codex(rules)
-        files["AGENTS.rulehub.md"] = f"{T.BEGIN}\n{T.agents_block(rules)}\n{T.END}\n"
-        files.update(render_agents("codex", models))
-        return files
-    if target == "claude":
-        return T.render_claude(rules)
-    files = T.render_cursor(rules)
-    files.update(T.render_paste(rules))
-    files.update(render_agents("cursor", models))
-    return files
+        return (f"# Claude Code 安装{suffix}\n\n"
+                f"将 `rules/` 和 `skills/` 合并到 `{home}.claude{sep}`，保留其它个人规则、设置和技能。\n")
+    return (f"# Cursor 安装{suffix}\n\n"
+            f"把 `rules/` 合并到项目 `.cursor{sep}rules{sep}`，把 `agents/` 合并到项目 `.cursor{sep}agents{sep}`。\n\n"
+            "`rulehub/user-rules-paste.txt` 是用户级规则稿，按文件说明粘贴到 Cursor Settings → Rules → User Rules。\n")
 
 
 def build_files(rules, models):
-    """Return package-relative paths and contents for all six platform/tool bundles."""
+    """每个客户端只渲染、校验一次。两个平台仅安装路径和说明不同。"""
     files = {"README.md": _root_readme()}
     for platform in PLATFORMS:
         files[f"{platform}/README.md"] = _platform_readme(platform)
-        for target, folder in TARGETS:
+    for target, folder in TARGETS:
+        rendered = T.user_files(target, rules, models)
+        if target == "codex":
+            rendered["AGENTS.rulehub.md"] = T.BLOCK.format(T.agents_block(rules)) + "\n"
+        elif target == "cursor":
+            rendered.update(T.render_cursor(rules))
+        for rel, content in rendered.items():
+            if rel != "AGENTS.rulehub.md":
+                problems = T.validate(rel, content)
+                if problems:
+                    raise PackageError(f"生成结构校验失败 {folder}/{rel}，{'、'.join(problems)}")
+        for platform in PLATFORMS:
             prefix = f"{platform}/{folder}"
             files[f"{prefix}/INSTALL.md"] = _install_readme(platform, target)
-            rendered = _render_target(target, rules, models)
-            for rel, content in rendered.items():
-                if rel != "AGENTS.rulehub.md":
-                    problems = T.validate(rel, content)
-                    if problems:
-                        raise PackageError(f"生成结构校验失败 {platform}/{folder}/{rel}: {'、'.join(problems)}")
-                files[f"{prefix}/{rel}"] = content
+            files.update({f"{prefix}/{rel}": content for rel, content in rendered.items()})
     return files
 
 

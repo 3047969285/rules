@@ -290,6 +290,18 @@ class Installation(unittest.TestCase):
                 self.call("restore")
                 self.assertEqual(self.base.read_bytes(),original)
 
+    def test_preserve_personal_preference_without_repeating_identical_core_text(self):
+        source = self.base.read_text()
+        block = source[source.index(compiler.START):source.index(compiler.END) + len(compiler.END)]
+        spec = next(line for line in block.splitlines() if "产品需求说明书" in line)
+        for preference, count in ((spec, 1), ("- 个人备注里也有产品需求说明书", 2)):
+            with self.subTest(preference=preference):
+                base = (preference + "\n" + block).encode()
+                entry = compiler.build(base)
+                body = entry.decode().split("\n", 1)[1]
+                self.assertTrue(body.startswith(preference + "\n"))
+                self.assertEqual(body.count("产品需求说明书"), count)
+
     def test_mismatched_skill_preserves_installation_and_can_restore(self):
         self.call("deploy")
         original = {**lifecycle.active_router(self.home),self.dest:self.dest.read_bytes()}

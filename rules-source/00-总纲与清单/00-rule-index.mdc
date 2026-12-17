@@ -5,65 +5,25 @@ alwaysApply: false
 
 # 规则索引
 
-## 维护入口
+按意图选分册。下面用文件名标识规则。常驻条款随入口生效，按需分册只读本次相关原文。清单登记不代表 Hook 已启用或执行。
 
-- rule-maintenance.mdc 统一负责新增、修改、合并和停用规则。先查同类条款、作用范围与正反例。新增分册在清单 extensions 中登记，检查执行者及受影响客户端。
-- windows-automation.mdc 仅供 Windows 独立脚本和计划任务使用。
+## 来源与入口
 
-## 规则源与平台加载
+- macOS 由 rulehub 读取规则源，默认先查 iCloud 文稿中的规则体系。修改原文，运行 rulehub check。六个离线包用 rulehub package <规则源外目录> 生成。
+- Codex 使用主目录 AGENTS.md，启用 V4 时查 AGENTS.override.md。按会话技能清单读 `$CODEX_HOME/skills/rs-<标识>/SKILL.md`。项目指令从工程根目录逐层读取。Claude 和 Cursor 的入口、Hook 独立核验。
+- Windows 从 codex-personal-rules 的 rules 目录安装，desktop-mirror 供阅读。后台同步仅适用于已配置的 Windows 任务。公开仓库只放脱敏通用内容。
 
-- Windows 使用 codex-personal-rules 仓库的 rules 目录。macOS 使用 rulehub 解析的规则源，默认先查 iCloud 文稿目录下的规则体系。运行 rulehub check 检查规则和生成物。公开仓库只允许放经保密检查的通用内容。
-- Windows 后台拉取、提交与冲突处理只适用于对应的 Windows 同步任务；不要据此推断 macOS 或当前 Codex 会话已经同步。
-- 本机 Codex V4 入口为 `$CODEX_HOME/AGENTS.override.md`，由 Codex规则V4 生成，原始全局指令位于 `$CODEX_HOME/AGENTS.md`（默认 `~/.codex/AGENTS.md`）；项目根目录到当前目录的 `AGENTS.md` 提供逐层项目规则。rule-hub 管理其中标记的区块。
-- rule-hub 为 Codex 生成的用户技能位于 `$CODEX_HOME/skills/<技能名>/SKILL.md`。根据当前会话提供的技能名称和描述选择匹配项，再完整读取其 `SKILL.md`；Claude Code 的 `Skill` 工具不是 Codex 调用方式。
-- Codex 插件钩子只在 Codex 当前安装并启用相应插件钩子时执行。Claude 的钩子配置不能单独证明 Codex 已注册或运行该钩子。
-- 需要分别分发到 Mac/Windows 与 Codex/Claude/Cursor 时，使用 `rulehub package <输出目录>` 从同一规则源生成六个原生格式包；输出目录必须放在规则源之外，避免包内 `.mdc` 被重新读作源规则。
+## 按任务定位
 
-## 常驻最小层
+| 场景 | 读取位置 |
+|---|---|
+| 新增、合并、修改或停用长期规则 | rule-maintenance、rule-manifest.json、enforcers.json。冲突和完整审计再读 00-force-all-rules |
+| 实现、运行和交付 | agent-exec-minimal 负责范围与复用，quality-gate-advisor 负责交付复核。Windows 脚本和计划任务另读 windows-automation |
+| 架构取舍、复用边界或设计模式 | 00-architect-stance。简单实现和调参无需选模式 |
+| 技术说明、调用链、接口设计 | solution-explanation-detail。文档、来源和证据审计查 reasoning-integrity |
+| 游戏创作、续做或体验评审 | game-design。结合上下文理解“继续”，纯技术修复不扩展创作 |
+| Java、Spring、MyBatis 实际变更 | 先读 java-12-pipeline，按任务和组件读取相应分册。只读分析不建任务 |
+| 模型选择或风格 | 可选模型时查 cost-effective-models。仅按明确要求查 reply-style-girlfriend-pro 和 01-allow-explicit-intimacy。chinese-only 只作兼容入口 |
+| DOCX、XLS、XLSX 或模板、源文件、结果样例 | 选择对应文档技能，按当前项目和 rule-manifest.json 的 projectRules 完整读取登记要求。必要材料缺失时暂停依赖部分 |
 
-- 00-core-digest.mdc：优先级、任务分类、安全边界和完成判定
-- craft-excellence.mdc 管理可读性、单一职责、60 行上限、参数复用与验证范围。Java 按 java-12-pipeline 分级，其他工程按影响选择定向或全套测试。
-- code-first-facts.mdc：先读相关代码和本次命令输出，再下结论。禁止用推测代替没打开的实现
-- reply-style-core.mdc：简体中文和基础回复风格
-- security-confidentiality.mdc：最小读取、脱敏和外传边界
-- competitive-collab.mdc：复杂任务由当前代理自己审查、自己当裁判，拆成细则后再执行。禁止三个模型审批。拿不定先问用户。简单任务不启动
-- prompt-optimize.mdc：每句提问按需整理角色、任务与约束，再执行。简单问题直接改，不召开裁决
-
-## 按需选型
-
-- cost-effective-models.mdc：能自选模型时优先性价比档。每天约 7 小时、连续约半个月、三个项目同时跑时，固定 Composer 2.5，不开 Fast
-
-## 仅在命中任务时加载
-
-- game-design.mdc 在游戏创作、续做或体验评审时读取。只有一句“继续”时结合最近目标判断。仅修技术问题不扩展到设计。
-- 00-force-all-rules.mdc：规则体系维护或需要完整流程审计时参考；不作为每轮常驻入口
-- quality-gate-advisor.mdc：实际写入或交付任务的针对性复核
-- agent-exec-minimal.mdc：用户明确要求直接实现、改工程、写脚本或跑通交付时加载
-- reply-style-girlfriend-pro.mdc：仅用户明确要求个性化亲密风格时加载；遵守系统与安全边界
-- chinese-only.mdc：兼容参考；语言要求由 reply-style-core 提供
-- 00-rule-index.mdc：路由不清或维护规则体系时读取
-
-## 技术方案与证据
-
-- 跨语言架构取舍、复用边界、设计模式选择或风险审查时读 00-architect-stance.mdc。简单实现和已有参数调值无需选模式。
-- 解释非平凡方案、比较技术或梳理调用链时查 solution-explanation-detail.mdc。
-- reasoning-integrity.mdc：文档、来源或证据审计；不随一般 Java 修改自动加载
-
-## Java / XML
-
-- 实际变更 Java、Spring 或 MyBatis 工程时先按 java-12-pipeline 判级，单凭 XML/YAML 后缀不触发，按文件与任务加载已生成的 `rs-java-01` 至 `rs-java-12` 技能，以及本索引登记的通用、条件分册。
-- Controller/Service、Mapper/XML、枚举常量、异常日志安全按代码内容追加对应分册。
-
-## 文档与项目模板
-
-- 实际处理 DOCX/XLS/XLSX、模板、源文件或结果样例时，从当前 Codex 技能清单中选择对应文档技能，并读取当前规则源下的 `rule-manifest.json`（按分类存放时在 00-总纲与清单） 登记的项目模板规则。
-- 项目规则或必要输入无法定位、读取时，暂停依赖该规则的部分并说明缺项。
-- 文档证据审计加载 reasoning-integrity.mdc
-
-## 路由约束
-
-- 清单登记加载关系，不会自行运行 Hook；Hook 只有在实际注册并读取清单时才能执行校验
-- 规则正文按任务加载，不把全部分册复制到常驻入口
-- Codex 以全局/项目 `AGENTS.md` 和可发现的 `SKILL.md` 技能路由；按需技能说明只保留触发条件，细则留在对应技能中。
-- 清单负责路由；只有当前 Codex 配置中已注册并启用的 hook 才执行机器校验。检查生成物一致不等于证明 hook 已运行。
-- Cursor 专属 `enforce-user-rules` 不是 Codex 自动入口。
+常驻范围见清单 alwaysApply。代码与验证由 craft-excellence 管理，发布与清理由 security-confidentiality 管理。通用约定不复制到专项分册。

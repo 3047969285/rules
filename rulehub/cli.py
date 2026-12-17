@@ -9,7 +9,6 @@ from . import audit, files as managed, enforcers, experiment, export, history, l
 from .config import config, read_violations, reviewers, trial_rules
 from .importer import ImportFailed, RuleDraft, plan_import
 from .model import ALWAYS_BUDGET, always_bytes, duplicate_lines, fix_source, load_rules
-from .reviewer import render_agents
 
 CANDIDATES = [
     "~/Library/Mobile Documents/com~apple~CloudDocs/Documents/规则体系",
@@ -65,16 +64,14 @@ def plan(args, rules):
     """每个目标渲染成 [(根目录, 文件表)] 以及 Codex 区块"""
     home = os.path.expanduser(args.home)
     out, block = [], None
-    for t in args.target or ["claude", "codex", "cursor"]:
-        if t == "claude":
-            out.append((os.path.join(home, ".claude"), T.render_claude(rules)))
-        elif t == "codex":
-            out.append((os.path.join(home, ".codex"), {**T.render_codex(rules), **render_agents("codex", reviewers())}))
-            block = (os.path.join(home, ".codex", "AGENTS.md"), T.agents_block(rules))
-        elif t == "cursor":
-            out.append((os.path.join(home, ".cursor"), {**T.render_paste(rules), **render_agents("cursor", reviewers())}))
-            if args.project:
-                out.append((os.path.join(os.path.expanduser(args.project), ".cursor"), T.render_cursor(rules)))
+    models = reviewers()
+    for target in dict.fromkeys(args.target or ("claude", "codex", "cursor")):
+        root = os.path.join(home, "." + target)
+        out.append((root, T.user_files(target, rules, models)))
+        if target == "codex":
+            block = (os.path.join(root, "AGENTS.md"), T.agents_block(rules))
+        elif target == "cursor" and args.project:
+            out.append((os.path.join(os.path.expanduser(args.project), ".cursor"), T.render_cursor(rules)))
     return out, block
 
 
@@ -122,7 +119,8 @@ def cmd_sync(args):
 
 
 def cmd_check(args):
-    rules, issues = load(args)
+    source = resolve_source(args.source)
+    rules, issues = load(args, source)
     roots, block = plan(args, rules)
     problems = []
     for root, files in roots:
@@ -131,8 +129,9 @@ def cmd_check(args):
     if block:
         problems += T.agents_drift(*block)
         problems += audit.override_issues(args.home)
-        for rel in T.render_codex(rules):
-            if os.path.isfile(os.path.join(os.path.expanduser(args.home), ".agents", rel)):
+        generated = next(files for root, files in roots if root == os.path.dirname(block[0]))
+        for rel in generated:
+            if rel.startswith("skills/") and os.path.isfile(os.path.join(os.path.expanduser(args.home), ".agents", rel)):
                 problems.append(f"发现与 Codex 重名的技能 .agents/{rel}，请核对并归档重复来源")
     warning = upstream_warning(args)
     if warning:
@@ -143,18 +142,13 @@ def cmd_check(args):
     for p in problems:
         print(p)
     print("通过" if not problems else f"发现 {len(problems)} 个问题")
-    return 1 if problems else 0
-
-
-def cmd_audit(args):
-    rules, _ = load(args)
-    result = cmd_check(args)
-    issues = audit.report(args, rules, resolve_source(args.source))
-    for problem in issues:
-        print("需核对", problem)
-    for text, ids in duplicate_lines(rules).items():
-        print("重复段落", " / ".join(ids))
-    return 1 if issues or result else 0
+    if args.cmd == "audit":
+        for problem in audit.report(args, rules, source):
+            problems.append(problem)
+            print("需核对", problem)
+        for ids in duplicate_lines(rules).values():
+            print("重复段落", " / ".join(ids))
+    return int(bool(problems))
 
 
 def cmd_lint(args):
@@ -431,7 +425,7 @@ def register_checks(sub):
     s.add_argument("--quiet", action="store_true")
     s.add_argument("--hook", action="store_true", help="失败时以 systemMessage 形式提示 退出码恒为 0")
     s.set_defaults(fn=cmd_sync)
-    sub.add_parser("audit", help="只读检查生成物、V4 入口、执行方式和已知缺口").set_defaults(fn=cmd_audit)
+    sub.add_parser("audit", help="只读检查生成物、V4 入口、执行方式和已知缺口").set_defaults(fn=cmd_check)
     sub.add_parser("check").set_defaults(fn=cmd_check)
     lt = sub.add_parser("lint")
     lt.add_argument("--dups", action="store_true")

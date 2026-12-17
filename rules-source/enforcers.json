@@ -102,14 +102,14 @@
     "manual": "总纲 由各分规则落实"
   },
   "competitive-collab": {
-    "manual": "复杂任务裁决属流程判断",
+    "manual": "实际风险和方案取舍由当前代理复核",
     "hooks": [
       "rule_review(仅本轮获授权后外部复核): 含糊或不可逆的事是否先说出判断"
     ]
   },
   "prompt-optimize": {
     "hooks": [
-      "rule_router(每句话): 注入 role task 约束骨架 提醒整理"
+      "rule_router(明确整理提示词时) 提示角色、任务与约束"
     ],
     "manual": "角色、任务、约束由模型随任务自己判断 无法机检"
   },
@@ -120,7 +120,7 @@
     "manual": "Cursor 选模型规则 在这里不适用"
   },
   "00-force-all-rules": {
-    "manual": "优先级与闸门总则 由具体规则和 hook 落实"
+    "manual": "冲突和例外按授权及专项分册处理"
   },
   "00-rule-index": {
     "manual": "路由说明文档"

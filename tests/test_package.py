@@ -2,11 +2,13 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from test_rulehub import Base, run, write  # noqa: E402
 from rulehub.model import load_rules  # noqa: E402
+from rulehub import targets  # noqa: E402
 
 
 class PackageTests(Base):
@@ -16,6 +18,27 @@ class PackageTests(Base):
 
     def package(self, *flags):
         return run("--source", self.src, "package", self.out, *flags)
+
+    def test_platforms_share_rendering_and_match_live_sync(self):
+        project = Path(self.tmp.name)/"project"
+        project.mkdir()
+        self.assertEqual(self.sync("--project", str(project))[0], 0)
+        with patch.object(targets, "render_codex", wraps=targets.render_codex) as render:
+            self.assertEqual(self.package()[0], 0)
+            self.assertEqual(render.call_count, 1)
+        for platform in ("Mac", "Windows"):
+            for folder in ("codex", "Claude", "cursor"):
+                base = Path(self.out)/platform/folder
+                for file in base.rglob("*"):
+                    if not file.is_file() or file.name == "INSTALL.md":
+                        continue
+                    rel = file.relative_to(base)
+                    home = project if folder == "cursor" and rel.parts[0] == "rules" else Path(self.home)
+                    dest = home/("."+folder.lower())/rel
+                    if file.name == "AGENTS.rulehub.md":
+                        self.assertIn(file.read_text().strip(), (dest.parent/"AGENTS.md").read_text())
+                    else:
+                        self.assertEqual(file.read_bytes(), dest.read_bytes(), str(rel))
 
     def test_generates_six_tool_packages_and_checks_them(self):
         code, out, err = self.package()

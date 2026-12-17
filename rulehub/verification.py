@@ -99,8 +99,23 @@ def java_target(exe, args, cwd, goals):
     return run, cwd
 
 
+JAVA_TESTS = {"mvn": {"test", "verify", "install", "package"}, "gradle": {"test", "check", "build"}}
+JAVA_BUILDS = {"compile", "compileJava", "classes"}.union(*JAVA_TESTS.values())
+
+
+def build_project(command, cwd):
+    """构建和测试使用同一工具别名与工程解析，编译另有独立目标。"""
+    exe, args, cwd = parse_command(command, cwd)
+    if not cwd or ALIASES.get(exe, exe) not in JAVA_TESTS:
+        return None
+    if any(a in NO_RUN or a in ("-v", "--fail-never", "-fn", "-m") for a in args):
+        return None
+    goal, cwd = java_target(exe, args, cwd, JAVA_BUILDS)
+    return project_root(cwd) if goal and cwd else None
+
+
 def java_scope(exe, args, cwd):
-    goals = {"test", "verify", "install", "package"} if exe.startswith("mvn") else {"test", "check", "build"}
+    goals = JAVA_TESTS[exe]
     if not goals.intersection(args):
         return None
     run, target = java_target(exe, args, cwd, goals)
@@ -133,20 +148,16 @@ def python_scope(exe, args, cwd):
     return ("full" if full else "targeted"), cwd
 
 
-def package_scope(exe, args, cwd):
-    """只接受 test 脚本，构建或安装命令不覆盖先前的测试记录。"""
-    if args[:1] in (["run"], ["run-script"]):
+def test_subcommand(exe, args, cwd):
+    """区分测试脚本和安装、构建等同工具命令。"""
+    if exe == "npm" and args[:1] in (["run"], ["run-script"]):
         args = args[1:]
     if args[:1] != ["test"]:
         return None
-    return ("full" if len(args) == 1 else "targeted"), cwd
-
-
-def test_subcommand(exe, args, cwd):
-    if args[:1] != ["test"]:
-        return None
     options = args[1:]
-    if exe in ("dart", "flutter"):
+    if exe == "npm":
+        full = not options
+    elif exe in ("dart", "flutter"):
         full = options in ([], ["-r", "expanded"], ["--reporter", "expanded"])
     elif exe == "go":
         if any(a.partition("=")[0] in ("-list", "-test.list", "-n", "-c") for a in options):
@@ -173,6 +184,7 @@ def swift_scope(exe, args, cwd):
     return ("targeted" if limited else "full"), cwd
 
 
+# 按工具声明工程标记、命令别名和范围判断。运行、摘要和工程匹配共用这张表。
 class Runner(NamedTuple):
     markers: tuple
     aliases: tuple
@@ -180,13 +192,13 @@ class Runner(NamedTuple):
 
 
 PYTHON_FILES = ("pyproject.toml", "pytest.ini")
+GRADLE_FILES = ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
 RUNNERS = {
     "mvn": Runner(("pom.xml",), ("mvnw",), java_scope),
-    "gradle": Runner(("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"),
-                     ("gradlew",), java_scope),
+    "gradle": Runner(GRADLE_FILES, ("gradlew",), java_scope),
     "pytest": Runner(PYTHON_FILES, ("py.test",), python_scope),
     "unittest": Runner(PYTHON_FILES, (), python_scope),
-    "npm": Runner(("package.json",), ("pnpm", "yarn"), package_scope),
+    "npm": Runner(("package.json",), ("pnpm", "yarn"), test_subcommand),
     "go": Runner(("go.mod",), (), test_subcommand),
     "cargo": Runner(("Cargo.toml",), (), test_subcommand),
     "dart": Runner(("pubspec.yaml",), (), test_subcommand),
@@ -194,7 +206,7 @@ RUNNERS = {
     "swift": Runner(("Package.swift",), ("xcodebuild",), swift_scope),
 }
 ALIASES = {alias: name for name, tool in RUNNERS.items() for alias in tool.aliases}
-MARKERS = tuple(m for tool in RUNNERS.values() if tool.scope is java_scope for m in tool.markers)
+MARKERS = tuple(m for name in JAVA_TESTS for m in RUNNERS[name].markers)
 PROJECT_FILES = {}
 for name, tool in RUNNERS.items():
     for marker in tool.markers:
@@ -247,12 +259,12 @@ def inspect_run(command, cwd, *, java_only=False):
     if not python_module and not java_only and exe == "rulehub":
         return task_run(args, cwd, filtered)
     name = ALIASES.get(exe, exe)
-    tool = RUNNERS.get(name)
-    if not tool or (java_only and tool.scope is not java_scope):
+    if name not in RUNNERS or (java_only and name not in JAVA_TESTS):
         return None
-    if python_module and tool.scope is not python_scope:
+    scope_for = RUNNERS[name].scope
+    if python_module and scope_for is not python_scope:
         return None
-    result = tool.scope(exe, args, cwd)
+    result = scope_for(exe if scope_for is swift_scope else name, args, cwd)
     if result is None:
         return None
     scope, project = result

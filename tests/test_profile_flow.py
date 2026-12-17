@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from test_rulehub import run
-from rulehub import history
+from rulehub import history, model
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,6 +68,16 @@ class ProfileFlow(unittest.TestCase):
         self.assertIn("定向测试", body)
         self.assertIn("其余改动跑已有全套", body)
         self.assertNotIn("非 Java 改动跑已有全套测试", body)
+
+    def test_every_always_rule_reaches_the_active_entry_once(self):
+        body = self.deploy()
+        rules, issues = model.load_rules(self.src)
+        self.assertFalse(issues)
+        for rule in rules:
+            if rule.always:
+                self.assertEqual(body.count(rule.body.strip()), 1, rule.id)
+        self.assertEqual(body.count("产品需求说明书"), 1)
+        self.assertNotIn("每句提问", body)
 
     def test_architecture_choices_are_available_on_demand_across_languages(self):
         body = self.deploy()

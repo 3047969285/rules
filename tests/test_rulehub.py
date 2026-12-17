@@ -219,6 +219,16 @@ class SyncTests(Base):
 
 
 class CodexAgentsTests(Base):
+    def test_audit_uses_one_rule_snapshot_and_one_render_per_target(self):
+        self.assertEqual(self.sync()[0], 0)
+        with mock.patch("rulehub.cli.load_rules", wraps=load_rules) as load, \
+                mock.patch.object(T, "render_codex", wraps=T.render_codex) as render:
+            args = ("--source", self.src, "--home", self.home, "--target", "codex", "--target", "codex")
+            code, out, _ = run(*args, "audit")
+            self.assertIn("未登记", out)
+            self.assertEqual(code, 1)
+            self.assertEqual((load.call_count, render.call_count), (1, 1))
+
     def test_block_preserves_user_text(self):
         agents = self.path(".codex", "AGENTS.md")
         write(agents, "## 我的偏好\n- 先写文档\n")
@@ -432,11 +442,17 @@ class RouterAndGateTests(HookRunner, unittest.TestCase):
             return json.loads(out)["hookSpecificOutput"]["additionalContext"]
         for prompt in ("帮我写个 Java 接口", "设计一个 Dify 工作流", "你好"):
             msg = ask(prompt)
+            for marker in ("#role:", "#task:", "#约束:", "提示词整理", "走完整流程"):
+                self.assertNotIn(marker, msg)
+            msg = ask("请帮我整理成提示词，" + prompt)
             for expect in ("#role: （你判断：随任务变化", "#task:", "#约束:", "身份随任务自己判断，不固定"):
                 self.assertIn(expect, msg)
             for gone in ("Java 后端资深专家", "Dify 与模型应用开发专家", "#rule", "#输入", "#输出", "#上下文"):
                 self.assertNotIn(gone, msg)
         self.assertIn("先用 Skill 工具加载 rule-hub:backend-flow", ask("帮我写个 Java 接口"))
+        self.assertNotIn("#task:", ask("解释提示词的作用"))
+        self.assertIn("rs-00-architect-stance", ask("比较不同设计模式的复用边界"))
+        self.assertIn("rs-game-design", ask("继续做游戏，手感还不够好"))
 
 
 class StopGateTests(HookRunner, unittest.TestCase):
@@ -472,6 +488,11 @@ class StopGateTests(HookRunner, unittest.TestCase):
                                          USE("retry", "Bash", command="cd proj && mvn test"), self.result("retry", True)))
         self.assertIn("block", self.gate(self.build, self.edit, self.success))
         self.assertEqual(self.gate(self.edit, self.result("edit", True)), "")
+
+    def test_automatic_reminders_do_not_start_a_new_turn(self):
+        for text in ("Stop hook feedback", "<system-reminder>提示", "[Request interrupted"):
+            self.assertIn("block", self.gate(self.edit, U(text)))
+        self.assertEqual(self.gate(self.edit, U("新的问题")), "")
 
     def test_malformed_records_do_not_bypass_known_edits(self):
         malformed = [[], {"payload": {"type": "message"}}, {"type": "user", "message": False},
@@ -1040,6 +1061,20 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         self.assertIn("含测试命令: unittest", seen)
         self.assertIn("Ran 76 tests in 2.3s", seen)
         self.assertIn("OK", seen)
+
+    def test_review_recognizes_runner_aliases_without_certifying_compound_commands(self):
+        record = os.path.join(self.tmp.name, "tools.txt")
+        cmds = ["flutter test", "dart test", "pnpm run-script test", "python3 -B -m py.test -q"]
+        calls = [U("检查")]
+        for i, cmd in enumerate(cmds):
+            calls.extend([USE(str(i), "Bash", command=cmd), RES(str(i), "待核对")])
+        self.gate(calls + [SAY("待核对")], env=self.stub('{"violations":[]}', record))
+        report = T.read(record)
+        for name in ("flutter", "dart", "npm", "pytest"):
+            self.assertIn("含测试命令: " + name, report)
+        mixed = [U("测试"), USE("x", "Bash", command="flutter test && echo done"),
+                 RES("x", "00:00 +2: All tests passed!"), SAY("全套测试通过")]
+        self.assertEqual(self.gate(mixed)["decision"], "block")
 
     def test_reviewer_sees_facts_from_the_middle_of_a_moderate_output(self):
         record = os.path.join(self.tmp.name, "seen3.txt")

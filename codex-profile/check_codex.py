@@ -1,6 +1,6 @@
 """Local-only tests: no model calls, authentication or modification of the real profile."""
 import hashlib
-from profile import COMPACT, required_java
+from profile import required_java, managed
 import json
 import os
 import shutil
@@ -61,11 +61,14 @@ with tempfile.TemporaryDirectory() as d:
     security=orig.read_text().split("### security-confidentiality\n")[1].split("\n### ")[0].strip()
     assert security in lean.decode()
     assert "LOCAL_PROJECT_SENTINEL" in second
-    prompt = orig.read_text().split("### prompt-optimize\n")[1].split("\n### ")[0].strip()
-    if hashlib.sha256(prompt.encode()).hexdigest() == COMPACT["prompt-optimize"]:
-        assert "### prompt-optimize" not in lean.decode()
-    else:
-        assert prompt in lean.decode()
+    _, block, _ = managed(orig.read_text())
+    for section in block.partition("### 按需技能")[0].split("\n### ")[1:]:
+        name, _, text = section.partition("\n")
+        if name == "00-core-digest":
+            lines = lean.decode().replace("；", "。").splitlines()
+            assert all(lines.count(line) == 1 for line in text.splitlines() if line.startswith("- ")), name
+        else:
+            assert lean.decode().count(text.strip()) == 1, name
     assert second.count(json.dumps(lean.decode().strip(),ensure_ascii=False)[1:-1])==1
     java=[p.parent.name for p in names if p.parent.name.startswith("rs-java-")]
     assert len(names)==len(set(names)) and required_java().issubset(java)

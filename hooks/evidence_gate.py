@@ -8,10 +8,10 @@ import sys
 from _cfg import changes, enabled, log_violation, reviewers, trial
 from rulehub.experiment import VERDICT_HINT
 from rulehub import preflight
-from rulehub.verification import is_source, project_root
+from rulehub.verification import inspect_run, is_source, project_root
 from rulehub.claims import TestReport, claims, targeted_only, verify_suites
 from _secrets import redact
-from stop_gate import obj, outcome
+from stop_gate import is_real_user, obj, outcome, running_session, text_of
 from rulehub.review_run import ask_reviewer, extract_json
 from rulehub.reviewer import IDS, instructions
 
@@ -21,26 +21,7 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 CODE_EXT = (".py", ".java", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json", ".toml", ".yml", ".yaml", ".xml", ".sh", ".mdc",
             ".html", ".css", ".swift", ".kt", ".go", ".rs", ".c", ".cpp", ".h", ".sql", ".gradle",
             ".dart", ".cs", ".gd", ".lua", ".ini", ".cfg", ".csv", ".tres")
-TEST_CMD = re.compile(r"unittest|pytest|py\.test|\bmvnw?\b.*\b(?:test|verify|install|package)\b|\bgradlew?\b.*\b(?:test|check|build)\b|"
-                      r"\b(?:npm|yarn|pnpm) (?:run |run-script )?test|go test|cargo test|swift test|xcodebuild.*\btest\b")
 KEY_LINE = re.compile(r"Ran \d+ tests?|^OK\b|FAILED|passed|failed|Error|Traceback|✔|✘|错误|失败")
-SYNTHETIC = ("Stop hook feedback", "<system-reminder>", "[Request interrupted")
-
-
-def text_of(content):
-    if isinstance(content, str):
-        return content
-    return "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
-
-
-def is_real_user(entry):
-    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSynthetic"):
-        return False
-    content = (entry.get("message") or {}).get("content")
-    if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
-        return False
-    text = text_of(content)
-    return bool(text.strip()) and not text.startswith(SYNTHETIC)
 
 
 def codex_turn(payloads, cwd, last):
@@ -71,9 +52,9 @@ def codex_turn(payloads, cwd, last):
         elif kind in ("function_call_output", "custom_tool_call_output") and isinstance(uid, str):
             ref = polls.get(uid, uid)
             output = str(item.get("output", ""))
-            running = re.search(r"^Process running with session ID (\d+)", output[:512].split("Output:",1)[0], re.M)
+            running = running_session(output)
             if running:
-                sessions[running[1]] = ref
+                sessions[running] = ref
             elif outcome(item) is True:
                 succeeded.add(ref)
             payload = obj(output).get("output", output)
@@ -173,10 +154,13 @@ def packet(prompt, uses, results, final):
     for u in uses[-15:]:
         inp = u.get("input") or {}
         if u.get("name") == "Bash":
-            cmd, out = redact(str(inp.get("command", ""))), redact(results.get(u.get("id"), ""))
-            test = TEST_CMD.search(cmd)
+            raw = inp.get("command", "")
+            cmd, out = redact(str(raw)), redact(results.get(u.get("id"), ""))
+            # 复核摘要可标注脚本中的测试片段。认定成功时始终核对原始整条命令。
+            parts = re.split(r"[;&|\n]+", raw) if isinstance(raw, str) else [raw]
+            test = next((run.name for part in parts if (run := inspect_run(part, None))), "无")
             key = " | ".join(l.strip() for l in out.splitlines() if KEY_LINE.search(l))[:300]
-            ops.append(f"Bash: {clip(cmd, 400)} [含测试命令: {test.group(0) if test else '无'}]\n  输出: {clip(out, 1600)}"
+            ops.append(f"Bash: {clip(cmd, 400)} [含测试命令: {test}]\n  输出: {clip(out, 1600)}"
                        + (f"\n  关键行: {key}" if key and len(out) > 1600 else ""))
         elif u.get("name") in EDIT_TOOLS:
             ops.append(f"{u['name']} {inp.get('file_path', '')}")
