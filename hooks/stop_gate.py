@@ -5,11 +5,12 @@ import os
 import re
 import sys
 
+from _codex import unwrap_call, unwrap_output
 from _cfg import changes, enabled, in_scope, log_violation, trial
 
 from rulehub.verification import build_project, is_source, project_root
 
-SYNTHETIC = ("Stop hook feedback", "<system-reminder>", "[Request interrupted")
+SYNTHETIC = ("Stop hook feedback", "<system-reminder>", "[Request interrupted", "<hook_prompt ")
 
 
 def text_of(content):
@@ -17,7 +18,8 @@ def text_of(content):
         return content
     if not isinstance(content, list):
         return ""
-    return "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return "\n".join(str(b.get("text", "")) for b in content
+                     if isinstance(b, dict) and b.get("type") in ("text", "input_text", "output_text"))
 
 
 def is_real_user(entry):
@@ -39,32 +41,54 @@ def obj(value):
     return value if isinstance(value, dict) else {}
 
 
-def running_session(output):
-    """只识别工具头中的异步会话，忽略程序打印的同名标记。"""
-    header = str(output)[:512].split("Output:", 1)[0]
-    match = re.search(r"^Process running with session ID (\d+)", header, re.M)
-    return match[1] if match else None
+def failed(block):
+    return (block.get("is_error") is True or block.get("success") is False
+            or block.get("status") in ("failed", "aborted", "cancelled", "canceled"))
 
 
-def outcome(block):
-    """优先用工具返回状态。Codex 纯文本只读执行器头部，避免把程序输出当作退出码。"""
-    if block.get("is_error") is True or block.get("success") is False or block.get("status") in ("failed", "aborted"):
-        return False
-    output = block.get("output", block.get("content", ""))
-    parsed = obj(output)
-    code = block.get("exit_code", parsed.get("exit_code", obj(parsed.get("metadata")).get("exit_code")))
-    if code is not None:
-        return type(code) is int and code == 0
-    if isinstance(output, str):
-        if output.startswith("Success. Updated the following files:"):
-            return True
-        header = output[:512].split("Output:", 1)[0]
-        match = re.search(r"^(?:Process exited with code |Exit code:\s*)(-?\d+)\s*$", header, re.M | re.I)
-        if match:
-            return match[1] == "0"
-    if block.get("is_error") is False or block.get("success") is True:
-        return True
-    return None
+def text_result(output, block):
+    """旧版纯文本只读执行器头部。先判断退出码，再交出原始正文。"""
+    header, sep, body = output.partition("Output:")
+    running = re.search(r"^Process running with session ID (\d+)[ \t]*\r?$", header[:512], re.M)
+    status = re.search(r"^(?:Process exited with code |Exit code:[ \t]*)(-?\d+)[ \t]*\r?$", header[:512], re.M | re.I)
+    if running or status:
+        chunk = body if sep else output[(status or running).end():]
+        chunk = chunk.removeprefix("\r").removeprefix("\n")
+        if status:
+            return not running and status[1] == "0", None, chunk
+        return None, running[1], chunk
+    if output.startswith("Success. Updated the following files:"):
+        return True, None, output
+    ok = True if block.get("is_error") is False or block.get("success") is True else None
+    return ok, None, output
+
+
+def tool_result(block):
+    """统一工具状态、进程编号和正文。取得退出码后不再解释命令自身的输出。"""
+    output = block.get("content") if block.get("type") == "tool_result" else block.get("output")
+    if block.get("type") == "exec_command_end":
+        output = output or block.get("aggregated_output") or "\n".join(
+            text_of(block.get(key)) for key in ("stdout", "stderr"))
+    if isinstance(output, list):
+        output = text_of(output)
+    data = block
+    if "exit_code" not in block and "session_id" not in block:
+        parsed = obj(output)
+        if parsed:
+            data = parsed
+            output = data.get("output", output)
+    output = text_of(output)
+    if failed(block) or failed(data):
+        return False, None, output
+    code = data.get("exit_code", obj(data.get("metadata")).get("exit_code"))
+    session = data.get("session_id")
+    if session is not None:
+        if type(session) is int and session >= 0 and code is None:
+            return None, str(session), output
+        return False, None, output
+    if "exit_code" in data or code is not None:
+        return type(code) is int and code == 0, None, output
+    return text_result(output, block)
 
 
 class Turn:
@@ -76,23 +100,41 @@ class Turn:
         self.uses, self.results, self.status = [], {}, {}
         self.returned = set()
         self.sessions, self.polls, self.seen = {}, {}, set()
+        self.wrapped, self.cells = {}, {}
 
     def finish(self, uid, block):
-        uid = self.polls.get(uid, uid)
-        claude = block.get("type") == "tool_result"
-        output = text_of(block.get("content")) if claude else str(block.get("output", ""))
-        running = running_session(output) if not claude else None
+        owner, session = self.polls.get(uid, (uid, None))
+        if uid in self.wrapped:
+            tool = self.wrapped[uid]
+            if tool is None:
+                return
+            self.wrapped[uid] = None
+            cell, data = unwrap_output(block.get("output"), tool)
+            if not tool or failed(block):
+                data = {}
+            elif cell:
+                self.cells[cell] = None if cell in self.cells else (tool, (owner, session))
+                return
+            block = data or {"success": False}
+        success, running, chunk = tool_result(block)
         if running:
-            self.sessions[running] = uid
-        else:
-            success = outcome(block)
-            if self.status.get(uid) is not False and (success is not None or uid not in self.status):
-                self.status[uid] = success
+            if session and running != session:
+                self.status[owner] = False
+                return
+            self.sessions[running] = None if running in self.sessions else owner
+        elif self.status.get(owner) is not False and (success is not None or owner not in self.status):
+            self.status[owner] = success
         # Claude 未设置 is_error 的工具结果仍可作为测试输出，编译单独要求明确状态。
-        if claude and self.status.get(uid) is None:
-            self.returned.add(uid)
-        chunk = str(obj(output).get("output", output))
-        self.results[uid] = (self.results.get(uid, "") + "\n" + chunk).strip()
+        if block.get("type") == "tool_result" and self.status.get(owner) is None:
+            self.returned.add(owner)
+        # 同一调用的结束事件与工具回包可能都带完整正文。只有进程轮询才追加分片。
+        previous = self.results.get(owner, "")
+        if session:
+            self.results[owner] = previous + chunk
+        elif previous.strip() in chunk:
+            self.results[owner] = chunk
+        elif chunk.strip() not in previous:
+            self.status[owner] = False
 
     def record(self, block, entry):
         kind, name = block.get("type"), block.get("name")
@@ -101,7 +143,8 @@ class Turn:
             return
         uid = uid or object()
         if kind in ("tool_result", "function_call_output", "custom_tool_call_output"):
-            self.finish(uid, block)
+            if uid in self.seen:
+                self.finish(uid, block)
             return
         if kind in ("patch_apply_end", "exec_command_end"):
             self.finish(uid, block)
@@ -114,16 +157,37 @@ class Turn:
         if uid in self.seen:
             return
         self.seen.add(uid)
-        directory = inp.get("workdir") or inp.get("cwd") or entry.get("cwd") or self.cwd
+        if name == "wait" and isinstance(inp.get("cell_id"), str):
+            previous = self.cells.pop(inp["cell_id"], None)
+            if previous is not None:
+                self.wrapped[uid], self.polls[uid] = previous
+            return
+        if name == "exec":
+            call = unwrap_call(block.get("input"))
+            if call:
+                name, inp, intact = call
+                self.wrapped[uid] = name if intact else ""
+        self.register(name, uid, inp, entry, block)
+
+    def register(self, name, uid, inp, entry, block):
+        directory = inp.get("workdir") or inp.get("cwd") or entry.get("cwd")
         if directory is not None and (not isinstance(directory, str) or "\x00" in directory):
             return
         base = os.path.join(self.cwd or "", directory) if directory else self.cwd
-        if name == "write_stdin" and str(inp.get("session_id")) in self.sessions:
-            self.polls[uid] = self.sessions[str(inp["session_id"])]
+        if name == "write_stdin":
+            session = str(inp.get("session_id"))
+            original = self.sessions.pop(session, None)
+            if original is not None:
+                self.polls[uid] = original, session
+                if inp.get("chars"):
+                    self.status[original] = False
             return
         if name == "apply_patch":
-            patch = {"tool_name": name, "tool_input": block.get("input") or inp, "cwd": base}
-            paths = obj(inp.get("changes")) if kind == "patch_apply_end" else [e["file_path"] for e in changes(patch)]
+            patch = {"tool_name": name, "tool_input": inp or block.get("input"), "cwd": base}
+            if block.get("type") == "patch_apply_end":
+                paths = obj(inp.get("changes"))
+            else:
+                paths = [e["file_path"] for e in changes(patch)]
             for path in paths:
                 self.uses.append(dict(name="Edit", id=uid, patch=True, input={"file_path":os.path.join(base or "", path)}))
             return
@@ -165,12 +229,13 @@ def read_turn(path, cwd):
             event = item.get("type")
             if kind in ("session_meta","turn_context") and isinstance(item.get("cwd"),str):
                 current.cwd = item["cwd"]
-            if event in ("task_started","user_message") or is_real_user(entry):
+            user = event == "user_message" and not str(item.get("message", "")).startswith(SYNTHETIC)
+            if event == "task_started" or user or is_real_user(entry):
                 current = Turn(current.cwd)
                 current.prompt = text_of(obj(entry.get("message")).get("content")) or str(item.get("message", ""))
             if event == "message":
-                text = "\n".join(str(b.get("text","")) for b in item.get("content") or [] if isinstance(b,dict))
-                if item.get("role") == "user" and not text.startswith(SYNTHETIC):
+                text = text_of(item.get("content"))
+                if item.get("role") == "user" and text.strip() and not text.startswith(SYNTHETIC):
                     current = Turn(current.cwd)
                     current.prompt = text
                 elif item.get("role") == "assistant" and item.get("phase") != "commentary":
@@ -183,6 +248,7 @@ def read_turn(path, cwd):
                 if isinstance(block,dict):
                     current.record(block,entry)
     return current
+
 
 def compile_problem(turn):
     if not enabled("stop_gate") or not turn.pending():

@@ -18,6 +18,17 @@ from rulehub import task, verification, package, config, model
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def registered_stop(events, transcript, cwd, final=None):
+    """使用发布清单中的唯一 Stop 命令，测试记录始终留在临时目录。"""
+    items = json.loads((ROOT/"hooks/hooks.json").read_text())["hooks"]["Stop"]
+    command, = [h["command"] for group in items for h in group["hooks"]]
+    args = shlex.split(command.replace("$" + "{CLAUDE_PLUGIN_ROOT}", str(ROOT)))
+    transcript.write_text("\n".join(json.dumps(e) for e in events))
+    payload = dict(hook_event_name="Stop", transcript_path=str(transcript), cwd=str(cwd), last_assistant_message=final)
+    env = dict(os.environ, RULEHUB_VIOLATIONS=os.devnull)
+    return subprocess.run(args, input=json.dumps(payload), env=env, text=True, capture_output=True, check=True).stdout
+
+
 class Commands(PipelineBase):
     def test_gradle_options_do_not_prove_compilation(self):
         gradle = Path(self.tmp.name)/"gradle"
@@ -35,12 +46,7 @@ class Commands(PipelineBase):
             self.assertIsNone(verification.build_project(cmd, self.proj), cmd)
 
     def test_single_registered_stop_keeps_both_checks(self):
-        items = json.loads((ROOT/"hooks/hooks.json").read_text())["hooks"]["Stop"]
-        commands = [h["command"] for g in items for h in g["hooks"]]
-        self.assertEqual(len(commands),1)
-        command = shlex.split(commands[0].replace("$"+"{CLAUDE_PLUGIN_ROOT}", str(ROOT)))
         transcript = Path(self.tmp.name)/"turn.jsonl"
-        payload = json.dumps(dict(hook_event_name="Stop", transcript_path=str(transcript), cwd=self.proj))
 
         def stop(cmd, out, msg, disabled=""):
             if disabled:
@@ -48,8 +54,7 @@ class Commands(PipelineBase):
             events = [U("修改"), USE("a","Edit",file_path=self.src()), RES("a"),
                       USE("b","Bash",command=cmd), RES("b",out), SAY(msg)]
             events[4]["message"]["content"][0]["is_error"] = False
-            transcript.write_text("\n".join(json.dumps(e) for e in events))
-            return subprocess.run(command,input=payload,text=True,capture_output=True,check=True).stdout
+            return registered_stop(events, transcript, self.proj)
 
         config_path = str(Path(self.tmp.name)/"cfg.json")
         with patch.dict(os.environ, RULEHUB_CONFIG=config_path):
