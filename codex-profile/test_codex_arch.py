@@ -14,6 +14,15 @@ import codex_router
 import profile as compiler
 
 CASES = [
+    ('改一下 "Foo.java"', "Java 变更"), ("暂停 Java 开发", ""), ("取消 Java 接口重构", ""),
+    ("别把 Java 模块改成新实现", "Java 分析"), ("取消订单后修改 Java 接口", "标准流程"),
+    ("谁让你修改 Java 接口了", ""), ("我没让你重构 Java 服务", ""),
+    ("取消这次 Java 接口修改", ""), ("停止重构 Java 模块", ""),
+    ("我让你重构 Java 服务了吗", ""), ('解释示例 "重构 Java 登录模块"', ""),
+    ("修改 Java 取消订单接口", "标准流程"), ("新增 Java 暂停任务接口", "标准流程"),
+    ("我没让你改数据库，只修复 Java 登录按钮", "Java 变更"),
+    ("游戏角色按原稿重绘高清版", "rs-game-design"), ("为二段跳补个特效", "rs-game-design"),
+    ("别再做游戏了", ""), ("小说女主角换一件衣服", ""),
     ("继续做游戏，手感不好", "rs-game-design"), ("游戏画面太丑", "rs-game-design"),
     ("帮我写一段游戏提示词", "rs-game-design"), ("只修游戏打包崩溃", ""),
     ("解释示例 “继续做游戏”", ""), ("只讨论别人的游戏画面", ""),
@@ -148,6 +157,16 @@ class Routing(unittest.TestCase):
             (Path(tmp)/"project.godot").touch()
             self.assertIn("rs-game-design", codex_router.route("继续",tmp))
             self.assertEqual(codex_router.route("继续看日志",tmp), "")
+            for turn in ("女角色按原图重绘高清版", "男主跟女主搭配", "我的女主角"):
+                self.assertIn("rs-game-design", codex_router.route(turn, tmp))
+            for turn in ("不要", "只修角色打包失败", "游戏暂时不做了", "男主角为什么离开"):
+                self.assertEqual(codex_router.route(turn, tmp), "")
+
+    def test_ellipsis_is_contextual_not_a_new_action(self):
+        for turn in ("格式也换", "你连日期都改了", "签名也删了啊", "Java 配置也改了", "其余继续"):
+            self.assertEqual(codex_router.route(turn), codex_router.CONTEXT_HINT)
+        for turn in ("直接把标题也换成黑色", "明确取消这项", "解释“日期也改了”", "不要"):
+            self.assertEqual(codex_router.route(turn), "")
 
     def test_matrix(self):
         for prompt, expected in CASES:

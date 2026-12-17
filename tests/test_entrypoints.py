@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -113,6 +114,55 @@ class Delivery(cli.HookRunner, unittest.TestCase):
         self.assertIsNotNone(self.gate(calls+[SAY("全套测试通过")]))
         cli.write(str(app/"package.json"), '{"scripts":{"test":"vitest"}}')
         self.assertIsNotNone(self.gate(calls+[note]))
+
+    def test_rejected_actions_are_not_requests(self):
+        turns = (
+            ("谁让你修改 Java 接口了", "backend-flow"),
+            ("没让你替换 Java 登录模块啊", "backend-flow"),
+            ("我让你重构 Java 服务了吗", "backend-flow"),
+            ("先暂停这次 Java 重构", "backend-flow"),
+            ("取消这次 Java 接口修改", "backend-flow"),
+            ('示例里写的是 "重构 Java 服务"', "backend-flow"),
+            ("别给我写提示词", "#role:"),
+            ("不是让你写提示词", "#task:"),
+            ("别再让我写提示词", "#role:"),
+            ("取消 Java 接口重构", "backend-flow"),
+            ("没让你直接做", "rs-agent-exec-minimal"),
+            ("谁让你叫我宝贝了", "girlfriend-pro"),
+            ("不要给我写提示词，先只看", "#role:"),
+        )
+        for text, wrong in turns:
+            with self.subTest(text=text):
+                self.assertNotIn(wrong, self.call("rule_router.py", {"prompt": text}))
+
+    def test_new_request_after_correction(self):
+        for text, expected in (
+            ("帮我修改 Java 取消订单接口", "backend-flow"),
+            ("我没让你改数据库，只修复 Java 登录按钮", "backend-flow"),
+            ("不要写提示词，直接做", "rs-agent-exec-minimal"),
+            ("别生成图片，帮我写一段提示词", "#role:"),
+            ("没让你改代码，只给我整理成提示词", "#task:"),
+        ):
+            self.assertIn(expected, self.call("rule_router.py", {"prompt": text}), text)
+
+    def test_short_corrections_preserve_ambiguity(self):
+        for fragment in ("风格也换", "你连金额都改了", "标题也删了"):
+            note = self.call("rule_router.py", {"prompt": fragment})
+            self.assertIn("纠错和追加", note)
+            self.assertNotIn("rs-agent-exec-minimal", note)
+            self.assertNotIn(fragment, note)
+
+    def test_role_art_depends_on_project_and_context(self):
+        with tempfile.TemporaryDirectory() as name:
+            def hint(text):
+                return self.call("rule_router.py", {"prompt": text, "cwd": name})
+            role = "把女主角按原图重新绘制高清版本"
+            self.assertNotIn("rs-game-design", hint(role))
+            Path(name, "project.godot").touch()
+            for turn in (role, "男主和队友的造型要搭配", "二段跳调整动作", "我的主角"):
+                self.assertIn("rs-game-design", hint(turn), turn)
+            for turn in ("不要", "别再做游戏了", "解释小说里女主角的性格", "只修游戏角色加载崩溃"):
+                self.assertNotIn("rs-game-design", hint(turn), turn)
 
     def test_game_and_non_requests(self):
         for msg in ("继续做游戏，主角手感太差","帮我写一段游戏提示词","游戏画面太丑"):

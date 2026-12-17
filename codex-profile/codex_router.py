@@ -8,7 +8,7 @@ import sys
 
 # Match domain plus intent. A file suffix or a mention of another person is not an instruction.
 JAVA = re.compile(r'(?<![a-z])java(?![a-z])|\.java(?![a-z0-9_])|(?<![a-z])(?:spring(?:[ -]?boot)?|mybatis|maven)(?![a-z])|pom\.xml|mapper\s*xml|[a-z0-9_]+mapper\.(?:xml|java)(?![a-z])', re.I)
-READ = re.compile(r'只(?:看|读|查|审|分析|解释|评审|讨论|给方案|提建议|说原因)|(?:不(?:要|用|能)?|别|禁止|暂缓|无需|先不)(?:直接|实际|帮我|再|做任何)?(?:动|改|写|修|做|实现|提交|执行|落地|开发|优化|重构|新增|添加|调整|替换|删除|迁移|更新|接入|拆分|补|增加)|先(?:评审|审查|分析)|read[ -]?only|(?:do not|don.t|without|no)\s+(?:any\s+)?(?:chang|edit|modif|writ|implement|fix|add|refactor|remov|updat|delet|replac)|\breview\b', re.I)
+READ = re.compile(r'只(?:看|读|查|审|分析|解释|评审|讨论|给方案|提建议|说原因)|(?:不(?:要|用|能)?|别|禁止|暂缓|无需|先不)(?:直接|实际|帮我|再|做任何)?(?:动|改|写|修|做|实现|提交|执行|落地|开发|优化|重构|新增|添加|调整|替换|删除|迁移|更新|接入|拆分|补|增加)|(?:不要|别|禁止)(?:再)?(?:把|将)|先(?:评审|审查|分析)|read[ -]?only|(?:do not|don.t|without|no)\s+(?:any\s+)?(?:chang|edit|modif|writ|implement|fix|add|refactor|remov|updat|delet|replac)|\breview\b', re.I)
 CHANGE = re.compile(r'修复|修一下|改成|修改|改造|新增|开发|实现|加个|增加|写个|写一个|重构|优化|改一下|更新|补齐|补充|\b(?:fix|implement|refactor|add|update)\b', re.I)
 QUESTION = re.compile(r'怎么|为什么|如何|是否|能否|需不需要|什么是|区别|原理|\b(?:how|why|should|explain)\b', re.I)
 RISK = re.compile(r'接口|事务|并发|幂等|跨模块|数据库|外部对接|表结构|(?<![a-z])api(?![a-z])|transaction', re.I)
@@ -23,7 +23,7 @@ AUDIT = re.compile(r'(?:审计|核验|核对|检查).{0,15}(?:来源|证据|引�
 
 
 # Pasted examples and quotations are evidence, not user intent.
-QUOTED = re.compile(r'(?ms)^[ \t]*>[^\n]*|~~~.*?(?:~~~|\Z)|```.*?(?:```|\Z)|“[^”]*”|「[^」]*」')
+QUOTED = re.compile(r'(?ms)^[ \t]*>[^\n]*|~~~.*?(?:~~~|\Z)|```.*?(?:```|\Z)|“[^”]*”|「[^」]*」|"(?![\w./\\-]+\.(?i:java|xml|mdc|md)")[^"\n]*"|『[^』]*』')
 PLAN = re.compile(r'只.{0,4}(?:建议|思路|方案|评估|审阅|诊断|原因)|(?:先|暂时)?(?:不要|不用|别|无需|禁止|不允许).{0,6}(?:更改|变更|操作|动手|落盘|编辑|改动|改|写)|仅供|能不能|可不可以|可行吗|建议吗|有必要|该不该|要不要|评估|评审|讲解|分析一下|解释|举例|翻译|\b(?:evaluate|describe|assess|plan only|can we)\b', re.I)
 INTENT = re.compile(r'帮我(?:改|修)|(?:把|将).{1,40}(?:改为|换成|改掉)|补上|添加|删除|迁移|接入|修好|去掉|拆分|调整|替换|\b(?:migrate|remove|rename|replace|delete)\b', re.I)
 HIGH = re.compile(r'跨服务|锁竞争|唯一索引|加锁|死锁|隔离级别|索引变更|建表|改表|异步|多线程|线程池|乐观锁|分布式锁|\b(?:schema|concurrency|database|deadlock)\b', re.I)
@@ -36,11 +36,35 @@ SEQUENCE = re.compile(rf'(?:先(?:帮我)?(?:分析|{LOOK}|定位)|(?<!只)帮�
 INQUIRY = re.compile(rf'(?<!再)(?<!然后){LOOK}|只帮我看|(?:仅|只)(?:出|做|给|提供)(?:设计|分析|评估|建议|方案)|风险有哪些|有问题吗|影响哪些|有没有(?:问题|影响|风险|隐患)|会不会(?:有)?影响|有(?:什么|哪些)影响|有影响吗')
 
 
+# Only remove rejected suggestions from routing hints. Keep the original message for the model.
+DISOWNED = re.compile(
+    r"(?:谁(?:让|叫)你|(?:没(?:有)?|不是|并非)(?:让|叫|要)你|我(?:让|叫)你(?=[^，,。!?！？\n]{1,50}吗)"
+    r"|(?:暂停|取消|停止)(?:这次|本次|刚才的|之前的|重构|修改|开发|制作|生成|改动|"
+    r"\s*(?i:java|spring|mybatis)(?![a-zA-Z]))"
+    r"|(?:别|不要|不用|无需)(?:再)?(?:给我|帮我|让我)?(?:整理|生成|写|改写|优化|设计)(?:成|一[个份段])?(?:提示词|prompt))"
+    r"[^，,。；;!?！？\n]*?(?=而是|只(?:要|改|需|修)|[，,。；;!?！？\n]|$)", re.I)
+
+
+def routing_text(prompt):
+    """Keep qualifiers, including read-only limits. Never use a truncated request."""
+    if not isinstance(prompt, str) or len(prompt) > 8192:
+        return ""
+    return DISOWNED.sub(" ", QUOTED.sub(" ", prompt)).strip()
+
+
 GAME = re.compile(r"(?:做|创作|制作|设计|重做|续做|开发|评审|试玩|优化|改进|继续).{0,8}游戏|"
-                  r"游戏.{0,12}(?:不好玩|手感|玩法|画面|关卡|美术|体验|提示词|太丑|操作|战斗)|"
+                  r"游戏.{0,12}(?:不好玩|手感|玩法|画面|关卡|美术|体验|提示词|太丑|操作|战斗|立绘|角色)|"
+                  r"二段跳.{0,10}(?:翅膀|手感|动作|特效|高度)|"
                   r"(?:关卡|玩法|游戏).{0,8}(?:没意思|不好玩|太重复)|(?:改|设计|制作|重做).{0,5}关卡")
 TECHNICAL = re.compile(r"(?:只|仅|单纯|修复|排查|修).{0,12}(?:崩溃|打包|编译|报错|接口|闪退|安装|启动失败)|"
-                       r"(?:讨论|评价|分析).{0,6}(?:别人|他人)的游戏|不(?:要)?(?:改|做|设计|调整)游戏")
+                       r"(?:讨论|评价|分析).{0,6}(?:别人|他人)的游戏|(?:别|不(?:要|用)?)(?:再)?(?:改|做|设计|调整)游戏")
+GAME_ART = re.compile(r"(?:女主|男主|主角|角色|立绘).{0,32}(?:高清|重绘|重画|重新绘制|画风|造型|穿搭|搭配|换人)|"
+                      r"(?:重绘|重画|高清).{0,12}(?:主角|角色|立绘)|^(?:我的)?(?:女主角|男主角|主角|立绘)$")
+# A fragment like "日期也改了" can report an unwanted change or extend a request.
+ELLIPSIS = re.compile(r"[^，。！？!?\n]{1,14}(?:也|都)(?:给我|给|被)?(?:改|换|删|变|动|去掉|取消|拿掉|没了)"
+                      r"(?:掉了?|了|啦|啊|呀|呢|吧)?[啊昂吧呀呢。！？!? ]*")
+CONTEXT_HINT = ("按前文分清纠错和追加。指出误改就恢复原限制，补充要求就合并。"
+                "逐个对象采用最新明确值，其他未取消的任务一起落实。指向不明先停相关操作。")
 FOLLOW_UP = re.compile(r"(?:继续|接着做|往下做|继续做)[啊昂吧呀呢！!。 ]*")
 
 
@@ -49,7 +73,7 @@ def game_request(text, cwd=None):
         return False
     if GAME.search(text):
         return True
-    if not cwd or not FOLLOW_UP.fullmatch(text) or not isinstance(cwd, str):
+    if not isinstance(cwd, str) or not cwd or not (FOLLOW_UP.fullmatch(text) or GAME_ART.search(text)):
         return False
     try:
         base = Path(cwd)
@@ -60,14 +84,16 @@ def game_request(text, cwd=None):
 
 
 def route(prompt, cwd=None):
-    # A truncated request can lose a final read-only constraint. Defer to the full conversation.
-    if len(prompt) > 8192:
-        return ''
-    text = QUOTED.sub(' ', prompt).strip()
+    return hint_for(routing_text(prompt), cwd)
+
+
+def hint_for(text, cwd=None):
     if RULE.search(text) or re.search(r"(?:添加|加|新增|修改|合并|删除|废弃|更新|移除|补充).{0,12}(?:个人规则|规则体系|通用规则|规则分册|一条规则|规则文件|新规则|规则$)", text):
         return '规则维护：先查 rs-00-rule-index 和 rs-rule-maintenance，区分规则源、生成物和实际加载结果，遵守原请求的只读限制。'
     if AUDIT.search(text):
         return '证据核对：按 rs-reasoning-integrity 区分原始材料与推断。'
+    if ELLIPSIS.fullmatch(text) or text.rstrip("。！! ") in ("其余继续", "其他照旧", "其他的继续"):
+        return CONTEXT_HINT
     if not JAVA.search(text):
         if game_request(text, cwd):
             return '若当前任务是游戏创作或评审，按 rs-game-design 延续已确认目标，先验证可玩片段。保留只读与范围限制。'

@@ -1,4 +1,5 @@
 """临时规则源 → add → 三端同步 → V4 复核、部署和回读。"""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -61,6 +62,25 @@ class ProfileFlow(unittest.TestCase):
         rc, output, error = run(*self.args, "check")
         self.assertNotEqual(rc, 0)
         self.assertIn("rs-game-design", output + error)
+
+    def test_followups_keep_the_common_rule_without_domain_hints(self):
+        entry = self.deploy()
+        rules, issues = model.load_rules(self.src)
+        self.assertFalse(issues)
+        guidance = next(rule.body.strip() for rule in rules if rule.id == "prompt-optimize")
+        self.assertEqual(entry.count(guidance), 1)
+        for turn in ("不要", "我说的是原稿", "你连格式也换了", "只改这个", "先停一下"):
+            event = json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": turn, "cwd": str(self.home)})
+            result = subprocess.run([sys.executable, "-B", str(self.driver/"codex_router.py")],
+                                    input=event, text=True, env=dict(os.environ, CODEX_HOME=str(self.entry.parent)),
+                                    capture_output=True, check=True, timeout=5)
+            if turn == "你连格式也换了":
+                note = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("纠错和追加", note)
+                self.assertNotIn("rs-", note)
+            else:
+                self.assertEqual(result.stdout, "", turn)
+        self.assertEqual(entry, self.entry.read_text())
 
     def test_tuning_scope_and_reuse_reach_the_compact_entry(self):
         body = self.deploy()

@@ -10,7 +10,7 @@ from rulehub import experiment
 
 # 插件与独立 V4 路由读取同一份意图判断。仅客户端返回格式不同。
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "codex-profile"))
-from codex_router import QUOTED, READ, PLAN, game_request, route
+from codex_router import CONTEXT_HINT, READ, PLAN, hint_for, routing_text
 
 PROMPT_REQUEST = re.compile(r"(?:整理|生成|优化|写|改写|设计|给.{0,4}一[个份段]).{0,10}(?:提示词|prompt)", re.I)
 ROUTES = [
@@ -52,14 +52,14 @@ def main():
     prompt = data.get("prompt")
     if not isinstance(prompt, str) or len(prompt) > 8192:
         return
-    prompt = QUOTED.sub(" ", prompt).strip()
-    hint = route(prompt)
+    prompt = routing_text(prompt)
+    hint = hint_for(prompt, data.get("cwd"))
     read_only = READ.search(prompt) or PLAN.search(prompt)
     hits = []
     if hint.startswith("Java 变更") or (re.search(r"写\s*Java\s*mapper",prompt,re.I) and not read_only):
         hits.append("- 先用 Skill 工具加载 rule-hub:backend-flow（按 java-12-pipeline 判级）")
-    if game_request(prompt, data.get("cwd")):
-        hits.append("- 仅游戏创作或评审查 rs-game-design，沿用本轮目标和限制。")
+    if "rs-game-design" in hint:
+        hits.append("- " + hint)
     if re.search(r"(?:请|用|切换|模仿|扮演|像|叫我).{0,8}(?:女朋友|撒娇|亲密|调情|宝贝|老公|爸爸)", prompt):
         hits.append("- 明确要求个性化风格时查 rs-reply-style-girlfriend-pro，涉及亲密表达再查 rs-01-allow-explicit-intimacy。")
     for pat, skill, why in ROUTES:
@@ -67,7 +67,8 @@ def main():
             continue
         if re.search(pat, prompt):
             hits.append(f"- 先用 Skill 工具加载 {skill}（{why}）")
-    msg = BASE + ("\n命中按任务技能:\n" + "\n".join(hits) if hits else "")
+    msg = CONTEXT_HINT if hint == CONTEXT_HINT else BASE
+    msg += ("\n命中按任务技能:\n" + "\n".join(hits) if hits else "")
     if PROMPT_REQUEST.search(prompt):
         msg += PROMPT_FORMAT
     msg += sync_warning() + experiment_notice()

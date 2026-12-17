@@ -99,6 +99,20 @@ class PackageTests(Base):
         self.assertFalse(os.path.exists(stale))
         self.assertEqual(self.package("--check")[0], 0)
 
+    def test_conversation_rule_is_in_each_client_without_hooks(self):
+        source = Path(__file__).resolve().parents[1] / "rules-source"
+        rules, issues = load_rules(source)
+        self.assertFalse(issues)
+        shared = next(rule for rule in rules if rule.id == "prompt-optimize")
+        self.assertTrue(shared.always)
+        code, _, err = run("--source", str(source), "package", self.out)
+        self.assertEqual(code, 0, err)
+        for platform in ("Mac", "Windows"):
+            for path in ("codex/AGENTS.rulehub.md", "Claude/rules/rs-prompt-optimize.md",
+                         "cursor/rulehub/user-rules-paste.txt"):
+                with self.subTest(platform=platform, path=path):
+                    self.assertEqual(self.read(platform, path).count(shared.body.strip()), 1)
+
     def test_game_design_is_discoverable_but_not_always_loaded(self):
         source = Path(__file__).resolve().parents[1] / "rules-source"
         rules, issues = load_rules(source)
