@@ -19,7 +19,7 @@ COMPACT = {
     "competitive-collab": "e1d83687f960a781cf09a59eb204ba97a2cc82cc2669efe762099a901ca17cf9",
     "prompt-optimize": "a04e1038852aca240fae53aa70494b3c82fcd31d7e99acde071b4cbf71d9e12f",
     "reply-style-core": "fc878a465ba003809f29197999f1297e2ade7081a73fec02c0d799c0333f7b54",
-    "craft-excellence": "7e4bbbe038b5652ed5c58d1892d0c0418c0a5cd63e37e9341d67e2f589033ea1",
+    "craft-excellence": "ba9fceaec766a6da964ed8e7f2d34c6f3fd9efbfd7c2cf16ca1ed06dd40c63b9",
     "code-first-facts": "581a040ebe9621aadad9101c4773570e71e29a0b3c7f0b6b2a4baa2d18566e38",
 }
 

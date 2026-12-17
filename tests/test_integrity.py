@@ -87,6 +87,69 @@ class EvidenceCases(cli.HookRunner, unittest.TestCase):
                     "gradle check --exclude-task test", "mvn test -Dtest=One", "mvn -DskipTests test"):
             self.assertFalse(verification.suite(cmd, self.proj)[0], cmd)
 
+    def test_targeted_reports_accept_only_selected_results(self):
+        for command, output in (
+            ("pytest -q -k speed", "2 passed, 40 deselected in 0.05s"),
+            ("python3 -m unittest tests.test_speed", "Ran 2 tests in 0.1s\nOK"),
+            ("npm test -- speed.test.ts", "Tests: 2 passed, 2 total"),
+            ("cargo test speed", "test result: ok. 2 passed; 0 failed; 0 ignored; 11 filtered out"),
+        ):
+            with self.subTest(command=command):
+                claim = "仅调默认速度。定向测试 2 项通过，未跑全套测试。"
+                self.assertIsNone(self.replay(claim, output, cmd=command))
+                self.assertIsNotNone(self.replay("全套测试通过", output, cmd=command))
+
+    def test_partial_report_never_proves_full_or_unscoped_results(self):
+        cmd = "pytest tests/test_speed.py"
+        for claim in ("定向测试通过。", "| 定向测试 | 2 项通过 |", "2 targeted tests passed",
+                      "默认值和独立覆盖的局部测试通过，未做全量回归。",
+                      "2 项定向测试通过，未进行全量测试。", "定向测试通过。全套测试未运行。"):
+            self.assertIsNone(self.replay(claim, "2 passed", cmd=cmd), claim)
+        for claim in ("定向测试 3 项通过", "测试通过", "全量测试通过", "定向测试通过。全部通过。",
+                      "定向测试通过，全套回归通过。", "定向测试通过。\n| 全套测试 | 2 项通过 |",
+                      "没有定向测试。测试全部通过。", "Targeted tests passed. All tests passed.",
+                      "定向测试通过，测试全部通过", "3 项定向测试通过", "3 targeted tests passed"):
+            self.assertIsNotNone(self.replay(claim, "2 passed", cmd=cmd), claim)
+
+    def test_game_parameter_results_use_real_runner_scope(self):
+        cli.write(str(Path(self.proj)/"pubspec.yaml"), "name: tuning\n")
+        self.code = str(Path(self.proj)/"lib"/"jump.dart")
+        for runner in ("dart", "flutter"):
+            selected = runner + " test test/jump_test.dart -r expanded"
+            report = "00:00 +0: loading test/jump_test.dart\n00:00 +3: All tests passed!"
+            with self.subTest(runner=runner):
+                self.assertIsNone(self.replay("定向测试 3 项通过", report, cmd=selected))
+                self.assertIsNotNone(self.replay("全套测试通过", report, cmd=selected))
+                self.assertIsNone(self.replay("全套测试 3 项通过", report, cmd=runner+" test"))
+                for invalid in ("00:00 +0: All tests passed!", "00:00 +3 ~1: All tests passed!",
+                                "00:01 +3 -1: Some tests failed.", "3 passed"):
+                    self.assertIsNotNone(self.replay("定向测试通过", invalid, cmd=selected))
+
+    def test_targeted_reports_still_require_current_success(self):
+        claim = "定向测试通过，未跑全套"
+        for output in ("", "no tests ran", "1 passed, 1 failed", "1 passed, 1 skipped",
+                       "1 passed, 1 xfailed", "0 passed, 2 deselected"):
+            self.assertIsNotNone(self.replay(claim, output, cmd="pytest -k speed"), output)
+        for cmd in ("pytest --collect-only", "pytest --help", "cd /elsewhere && pytest -k speed",
+                    "pytest --co tests/test_speed.py", "echo pytest"):
+            self.assertIsNotNone(self.replay(claim, "2 passed", cmd=cmd), cmd)
+        for code in (1, 124):
+            self.assertIsNotNone(self.replay(claim, "2 passed", code, cmd="pytest -k speed"))
+        self.assertIsNone(self.replay(claim, "2 passed", cmd="pytest -k speed"))
+
+    def test_targeted_reruns_are_bound_to_edits_and_projects(self):
+        claim = SAY("速度参数定向测试 2 项通过")
+        edit = [USE("e", "Edit", file_path=str(Path(self.proj)/"tuning.json")), RES("e")]
+        run = USE("t", "Bash", command="pytest -k speed", workdir=self.proj)
+        done = RES("t", "2 passed, 4 deselected")
+        self.assertIsNone(self.gate([U("调速度"), *edit, run, done, claim]))
+        self.assertIsNotNone(self.gate([U("调速度"), run, done, *edit, claim]))
+        other = USE("o", "Edit", file_path=str(Path(self.tmp.name)/"other"/"tuning.json"))
+        self.assertIsNotNone(self.gate([U("调速度"), *edit, other, RES("o"), run, done, claim]))
+        newer = USE("b", "Bash", command="pytest -k speed", workdir=self.proj)
+        for extra in ([], [RES("b", "2 failed")]):
+            self.assertIsNotNone(self.gate([U("调速度"), *edit, run, done, newer, *extra, claim]))
+
 
 class VersionCases(PipelineBase):
     def test_inputs_and_generated_files(self):

@@ -62,6 +62,13 @@ class ProfileFlow(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("rs-game-design", output + error)
 
+    def test_tuning_scope_and_reuse_reach_the_compact_entry(self):
+        body = self.deploy()
+        self.assertIn("共用实现和默认值", body)
+        self.assertIn("定向测试", body)
+        self.assertIn("其余改动跑已有全套", body)
+        self.assertNotIn("非 Java 改动跑已有全套测试", body)
+
     def test_independent_java_extensions_are_discoverable(self):
         for name in ("java-pagination", "java-13-pagination"):
             self.doc.write_text("# " + name + "\n查询前确认同值的排序约定。\n")

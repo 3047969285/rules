@@ -61,11 +61,17 @@ PATTERNS = {
 }
 
 
-def passed_count(exe, output):
+def passed_count(exe, output, *, selected=False):
     """返回可核实的用例数。Go 的成功包不等于用例数，用 True 标记仅能证明成功。"""
     text = ANSI.sub("", output)
+    if selected and exe in ("pytest", "cargo"):
+        # 未选中的用例没有执行，不与选中后跳过、失败的用例混淆。
+        text = re.sub(r"\b\d+ (?:deselected|filtered out)\b,?\s*", "", text)
     if incomplete(text):
         return 0
+    if exe in ("dart", "flutter"):
+        summary = re.search(r"(?:^|[\r\n])\s*\d+:\d+(?::\d+)? \+([1-9]\d*): All tests passed!\s*$", text)
+        return int(summary[1]) if summary else 0
     if exe in ("mvn", "gradle"):
         return totals(text, exe).get("passed", 0)
     if exe in PATTERNS:

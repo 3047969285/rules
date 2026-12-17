@@ -9,7 +9,7 @@ from _cfg import changes, enabled, log_violation, reviewers, trial
 from rulehub.experiment import VERDICT_HINT
 from rulehub import preflight
 from rulehub.verification import is_source, project_root
-from rulehub.claims import claims, verify_suites
+from rulehub.claims import TestReport, claims, targeted_only, verify_suites
 from _secrets import redact
 from stop_gate import obj, outcome
 from rulehub.review_run import ask_reviewer, extract_json
@@ -19,7 +19,8 @@ CLAIM = re.compile(r"已实测|实测(?:通过|过|结果|确认|有效)|经实�
 NEGATION = re.compile(r"[未没不无]")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 CODE_EXT = (".py", ".java", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json", ".toml", ".yml", ".yaml", ".xml", ".sh", ".mdc",
-            ".html", ".css", ".swift", ".kt", ".go", ".rs", ".c", ".cpp", ".h", ".sql", ".gradle")
+            ".html", ".css", ".swift", ".kt", ".go", ".rs", ".c", ".cpp", ".h", ".sql", ".gradle",
+            ".dart", ".cs", ".gd", ".lua", ".ini", ".cfg", ".csv", ".tres")
 TEST_CMD = re.compile(r"unittest|pytest|py\.test|\bmvnw?\b.*\b(?:test|verify|install|package)\b|\bgradlew?\b.*\b(?:test|check|build)\b|"
                       r"\b(?:npm|yarn|pnpm) (?:run |run-script )?test|go test|cargo test|swift test|xcodebuild.*\btest\b")
 KEY_LINE = re.compile(r"Ran \d+ tests?|^OK\b|FAILED|passed|failed|Error|Traceback|✔|✘|错误|失败")
@@ -156,7 +157,8 @@ def evidence_problem(uses, final, succeeded, results):
         if root and (explicit or not is_source(location) or root in relevant):
             relevant[root] = index
     if relevant or explicit:
-        problem = verify_suites(uses, succeeded, results, relevant, counts)
+        report = TestReport(counts, targeted_only(final))
+        problem = verify_suites(uses, succeeded, results, relevant, report)
         if problem:
             return "craft-excellence", problem
 

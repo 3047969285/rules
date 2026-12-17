@@ -27,7 +27,12 @@ SUITES = {
     "settings.gradle": {"gradle"}, "settings.gradle.kts": {"gradle"},
     "pyproject.toml": {"pytest", "unittest"}, "pytest.ini": {"pytest", "unittest"},
     "package.json": {"npm"}, "go.mod": {"go"}, "Cargo.toml": {"cargo"}, "Package.swift": {"swift"},
+    "pubspec.yaml": {"dart", "flutter"},
 }
+
+
+RUNNERS = set().union(*SUITES.values())
+JAVA_GOALS = {"mvn": {"test", "verify", "install", "package"}, "gradle": {"test", "check", "build"}}
 
 
 def matches_project(root, exe):
@@ -109,7 +114,7 @@ def java_target(exe, args, cwd, goals):
 
 
 def java_suite(exe, args, cwd):
-    goals = {"test","verify","install","package"} if exe.startswith("mvn") else {"test","check","build"}
+    goals = JAVA_GOALS["mvn" if exe.startswith("mvn") else "gradle"]
     run, cwd = java_target(exe, args, cwd, goals)
     filters = ("-DexcludedGroups=", "-Dtest=", "-Dit.test=", "-DtestFailureIgnore=",
                "-Dmaven.test.failure.ignore=", "-DskipITs=", "-Dsurefire.includes=", "-Dsurefire.excludes=", "-Dfailsafe.includes=",
@@ -127,6 +132,33 @@ def runner(command):
         exe = args[pos] if pos < len(args) else ""
     return {"mvnw": "mvn", "gradlew": "gradle", "py.test": "pytest", "pnpm": "npm",
             "yarn": "npm", "xcodebuild": "swift"}.get(exe, exe)
+
+
+def test_invocation(command):
+    """返回工具和定向执行资格。未执行、只列举或忽略失败的命令不能成为新证据。"""
+    exe, args, _ = parse_command(command, None)
+    if exe == "rulehub" and args[:2] in (["task", "green"], ["task", "red"]) and "--cmd" in args:
+        pos = args.index("--cmd")+1
+        return (runner(args[pos]) if pos < len(args) else ""), False
+    name = runner(command)
+    if name not in RUNNERS:
+        return "", False
+    if name in ("dart", "flutter", "go", "cargo", "swift", "npm") and "test" not in args:
+        return "", False
+    if name == "npm" and args[:1] != ["test"] and args[:2] not in (["run", "test"], ["run-script", "test"]):
+        return name, False
+    if name in ("dart", "flutter", "go", "cargo") and args[:1] != ["test"]:
+        return name, False
+    if name in ("mvn", "gradle") and not any(a in JAVA_GOALS[name] for a in args):
+        return "", False
+    blocked = {"--collect-only", "--co", "-h", "--help", "--version", "--dry-run", "--test-dry-run",
+               "--list", "--list-tests", "--listTests", "--fail-never", "-fn", "--no-run"}
+    suppress = ("-Dskip", "-Dmaven.test.skip", "-DtestFailureIgnore", "-Dmaven.test.failure.ignore")
+    if name in ("mvn", "gradle"):
+        blocked.update(("-x", "--exclude-task"))
+    selected = not any(a.split("=")[0] in blocked or a.startswith(suppress) and not a.endswith("=false")
+                       for a in args)
+    return name, selected
 
 
 def suite(command, cwd, *, java_only=False):
@@ -159,6 +191,8 @@ def suite(command, cwd, *, java_only=False):
             (a in ("-s","--start-directory","-t","--top-level-directory") and next(rest,"") in (".","tests","test","tests/","test/")) for a in rest)
     elif exe in ("npm","yarn","pnpm"):
         full = args in (["test"], ["run", "test"], ["run-script", "test"])
+    elif exe in ("dart", "flutter"):
+        full = args[:1] == ["test"] and args[1:] in ([], ["-r", "expanded"], ["--reporter", "expanded"])
     elif exe == "go":
         full = args[:1] == ["test"] and "./..." in args and all(
             a in ("./...", "-v", "-race", "-cover", "-count=1", "-shuffle=on") or

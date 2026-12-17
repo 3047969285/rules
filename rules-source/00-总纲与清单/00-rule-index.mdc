@@ -22,7 +22,7 @@ alwaysApply: false
 ## 常驻最小层
 
 - 00-core-digest.mdc：优先级、任务分类、安全边界和完成判定
-- craft-excellence.mdc：可读性、单一职责、函数最多 60 行、公共能力复用、稳定性与性能；Java 按 java-12-pipeline 分级，其他工程跑已有全套
+- craft-excellence.mdc 管理可读性、单一职责、60 行上限、参数复用与验证范围。Java 按 java-12-pipeline 分级，其他工程按影响选择定向或全套测试。
 - code-first-facts.mdc：先读相关代码和本次命令输出，再下结论。禁止用推测代替没打开的实现
 - reply-style-core.mdc：简体中文和基础回复风格
 - security-confidentiality.mdc：最小读取、脱敏和外传边界
