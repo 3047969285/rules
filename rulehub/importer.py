@@ -155,8 +155,9 @@ def plan_import(src, draft, subdir, *, strict, force):
         raise ImportFailed("同名规则已存在，请先合并到原分册")
     manifest = model.manifest_path(src)
     old, issues = load_rules(src)
-    if any(lv == "error" for lv, _, _ in issues):
-        raise ImportFailed("现有规则源有错误，请先运行 lint")
+    for level, path, reason in issues:
+        if level == "error":
+            raise ImportFailed(f"现有规则源有错误，{path} {reason}。可运行 lint 查看全部问题")
     for rule in old:
         if rule.id == rid and rule.rel != rel:
             raise ImportFailed("已在其他目录登记同名规则")

@@ -54,7 +54,7 @@ def _install_readme(platform, target):
                 f"将 `rules/` 和 `skills/` 合并到 `{home}.claude{sep}`，保留其它个人规则、设置和技能。\n")
     return (f"# Cursor 安装{suffix}\n\n"
             f"把 `rules/` 合并到项目 `.cursor{sep}rules{sep}`，把 `agents/` 合并到项目 `.cursor{sep}agents{sep}`。\n\n"
-            "`rulehub/user-rules-paste.txt` 是用户级规则稿，按文件说明粘贴到 Cursor Settings → Rules → User Rules。\n")
+            "`rulehub/user-rules-paste.txt` 含全部常驻条款，必须粘贴一次到 Cursor Settings → Rules → User Rules。项目目录只含专项分册。未使用个人规则时请用 rulehub --target cursor --project 项目路径 sync 安装独立完整版。\n")
 
 
 def build_files(rules, models):
@@ -67,7 +67,7 @@ def build_files(rules, models):
         if target == "codex":
             rendered["AGENTS.rulehub.md"] = T.BLOCK.format(T.agents_block(rules)) + "\n"
         elif target == "cursor":
-            rendered.update(T.render_cursor(rules))
+            rendered.update(T.render_cursor(rules, user_rules=True))
         for rel, content in rendered.items():
             if rel != "AGENTS.rulehub.md":
                 problems = T.validate(rel, content)

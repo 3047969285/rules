@@ -14,6 +14,9 @@ import codex_router
 import profile as compiler
 
 CASES = [
+    ("继续做游戏，手感不好", "rs-game-design"), ("游戏画面太丑", "rs-game-design"),
+    ("帮我写一段游戏提示词", "rs-game-design"), ("只修游戏打包崩溃", ""),
+    ("解释示例 “继续做游戏”", ""), ("只讨论别人的游戏画面", ""),
     ("帮我加一条规则", "rs-rule-maintenance"), ("新增个人规则，先不改", "遵守原请求"),
     ("修改订单计费逻辑，规则保持不变", ""), ("新增规则分册", "rs-rule-maintenance"),
     ("你好", ""), ("继续", ""), ("今天有点累", ""), ("我女朋友在用 JavaScript", ""),
@@ -138,6 +141,13 @@ class Routing(unittest.TestCase):
                 hint=codex_router.route(prompt)
                 self.assertIn("Java 变更",hint)
                 self.assertNotIn("标准流程",hint)
+
+    def test_short_game_continuation_needs_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(codex_router.route("继续",tmp), "")
+            (Path(tmp)/"project.godot").touch()
+            self.assertIn("rs-game-design", codex_router.route("继续",tmp))
+            self.assertEqual(codex_router.route("继续看日志",tmp), "")
 
     def test_matrix(self):
         for prompt, expected in CASES:

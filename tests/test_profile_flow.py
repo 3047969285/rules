@@ -131,5 +131,6 @@ class ProfileFlow(unittest.TestCase):
         rc, _, err = run(*self.args, "add", str(self.doc), "--id", "java-pagination", "--when", "分页", "--apply")
         self.assertNotEqual(rc, 0)
         self.assertIn("V4", err)
+        self.assertIn("java-05-code-style.mdc", err)
         self.assertEqual(history.collect(self.src), before)
         self.assertFalse(self.home.exists())

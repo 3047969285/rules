@@ -73,7 +73,8 @@ with tempfile.TemporaryDirectory() as d:
     java=[p.parent.name for p in names if p.parent.name.startswith("rs-java-")]
     assert len(names)==len(set(names)) and required_java().issubset(java)
     assert all(name in second for name in java)
-    assert all(s[8:] in lean.decode() for s in java)
+    assert all(s in second for s in required_java())
+    assert all(s in lean.decode() for s in ("12-pipeline", "09-checklist"))
     print('CLI profile bytes',orig.stat().st_size,len(lean),'rendered JSON bytes',len(first.encode()),len(second.encode()))
     print('Java skill metadata visible',sum(s in first for s in java),sum(s in second for s in java))
     print('Security block, project instructions, Java references OK', len(java))

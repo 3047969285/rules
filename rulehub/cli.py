@@ -71,7 +71,7 @@ def plan(args, rules):
         if target == "codex":
             block = (os.path.join(root, "AGENTS.md"), T.agents_block(rules))
         elif target == "cursor" and args.project:
-            out.append((os.path.join(os.path.expanduser(args.project), ".cursor"), T.render_cursor(rules)))
+            out.append((os.path.join(os.path.expanduser(args.project), ".cursor"), T.render_cursor(rules, user_rules=args.cursor_user_rules)))
     return out, block
 
 
@@ -80,8 +80,17 @@ def cmd_sync(args):
         raise Fatal("自动同步不能强制覆盖手动修改")
     src = resolve_source(args.source)
     original = None if args.dry_run else history.collect(src)
-    rules, _ = load(args, src)
     warning = upstream_warning(args)
+    stamp = ""
+    if args.hook and not (args.dry_run or args.target or args.project or warning):
+        try:
+            stamp = status.signature(args.home, src, original, reviewers())
+        except (T.GuardError, managed.Conflict, OSError, ValueError):
+            stamp = ""
+        previous = status.last(args.home)
+        if stamp and isinstance(previous, dict) and previous.get("ok") and previous.get("signature") == stamp:
+            return 0
+    rules, _ = load(args, src)
     if warning:
         if args.hook:
             print(json.dumps({"systemMessage": warning}, ensure_ascii=False))
@@ -104,6 +113,8 @@ def cmd_sync(args):
         except errors as exc:
             failed.append(f"{os.path.basename(root)}: {exc}")
             continue
+        if rep["written"] or rep["removed"] or rep["agents"]:
+            stamp = ""
         completed.append(os.path.basename(root))
         if not args.quiet:
             print(f"{root}: 写入 {len(rep['written'])} 删除 {len(rep['removed'])} 未变 {rep['unchanged']}")
@@ -114,7 +125,8 @@ def cmd_sync(args):
     if always_bytes(rules) > ALWAYS_BUDGET:
         print(f"警告: 常驻规则正文 {always_bytes(rules)} 字节 超过硬上限 {ALWAYS_BUDGET} 过长会稀释遵守率 check 与 doctor 会失败", file=sys.stderr)
     if not args.dry_run:
-        status.record(args.home, True)
+        # 只缓存本轮已验证且未变动的输入，写入后的新目标须复核一次。
+        status.record(args.home, True, signature=stamp)
     return 0
 
 
@@ -141,13 +153,13 @@ def cmd_check(args):
         problems.append(f"常驻规则正文 {always_bytes(rules)} 字节 超过硬上限 {ALWAYS_BUDGET} 加一条先删一条")
     for p in problems:
         print(p)
-    print("通过" if not problems else f"发现 {len(problems)} 个问题")
     if args.cmd == "audit":
         for problem in audit.report(args, rules, source):
             problems.append(problem)
             print("需核对", problem)
         for ids in duplicate_lines(rules).values():
             print("重复段落", " / ".join(ids))
+    print("通过" if not problems else f"发现 {len(problems)} 个问题")
     return int(bool(problems))
 
 
@@ -228,14 +240,34 @@ def cmd_violations(args):
     return 0
 
 
+def review_task(args, current):
+    rec = task.review(current, args.stage, allow_external=args.allow_external, local=args.local_verdict, note=args.note)
+    print(f"{args.stage} 评审: {rec['verdict']}（{rec['model']}）")
+    for f in rec["findings"]:
+        print(f"- [{f.get('rule', '')}] {f['evidence']}")
+    if rec["verdict"] == "unavailable":
+        print(f"复核员没有给出有效结果，{rec.get('error') or '无输出'}。请改用本地独立复核或核查评审配置。")
+    if args.advance and rec["verdict"] == "pass":
+        task.advance(current, args.stage)
+        print(f"已推进到 {args.stage}")
+    return 0 if rec["verdict"] == "pass" or (rec["verdict"] == "skipped" and not args.advance) else 1
+
+
 def cmd_task(args):
     proj = task.project_root(os.path.abspath(args.project))
     if args.action != "status" and not proj:
         raise Fatal(f"{os.path.abspath(args.project)} 不在 Maven 或 Gradle 工程里")
+    if args.brief and args.action != "new":
+        raise Fatal("--brief 仅用于建立小型任务")
+    if args.advance and args.action != "review":
+        raise Fatal("--advance 仅用于复核后推进")
     if args.action == "new":
         if not args.name or not args.level:
             raise Fatal("task new 需要 --name 和 --level（小 或 标准）以及 --reason")
-        path = task.new_task(proj, args.name, args.level, args.reason)
+        path = task.new_task(proj, args.name, args.level, args.reason, brief=args.brief)
+        if args.brief:
+            print(f"已建小型任务 {path}，实现后用 green 登记相关测试，再独立复核 final")
+            return 0
         print(f"已建任务 {path}\n产物模板已生成在该目录（固态，不进项目仓库）。下一步: 写 prd.md，然后 rulehub task review prd")
         return 0
     session_id = args.session_id
@@ -263,13 +295,7 @@ def cmd_task(args):
     if args.action in ("review", "advance") and not args.stage:
         raise Fatal(f"task {args.action} 需要阶段名: prd、api、tests、impl、final")
     if args.action == "review":
-        rec = task.review(current, args.stage, allow_external=args.allow_external, local=args.local_verdict, note=args.note)
-        print(f"{args.stage} 评审: {rec['verdict']}（{rec['model']}）")
-        for f in rec["findings"]:
-            print(f"- [{f.get('rule', '')}] {f['evidence']}")
-        if rec["verdict"] == "unavailable":
-            print(f"复核员没有给出有效结果，{rec.get('error') or '无输出'}。请改用本地独立复核或核查评审配置。")
-        return 0 if rec["verdict"] in ("pass", "skipped") else 1
+        return review_task(args, current)
     if args.action == "advance":
         state = task.advance(current, args.stage)
         print(f"已推进到 {args.stage}" + ("，任务完成" if state["done"] else f"，下一阶段 {task.next_stage(state)}"))
@@ -278,7 +304,8 @@ def cmd_task(args):
         raise Fatal(f"task {args.action} 需要 --cmd \"<测试命令>\"")
     result = task.record_run(current, args.action, args.cmd, proj)
     if args.action == "green":
-        print(f"已记录绿（退出码 {result['exit']}），通过 {result['totals']['passed']} 项")
+        scope = "" if result["full"] else "定向"
+        print(f"已记录{scope}绿（退出码 {result['exit']}），通过 {result['totals']['passed']} 项")
     else:
         print(f"已记录红（退出码 {result['exit']}）")
     print(result["tail"][-600:])
@@ -450,6 +477,8 @@ def register_workflows(sub):
     tk.add_argument("stage", nargs="?")
     tk.add_argument("--project", default=".")
     tk.add_argument("--session-id", help="仅当前会话跳过，默认读取 RULEHUB_SESSION_ID、CODEX_THREAD_ID 或 CLAUDE_CODE_SESSION_ID")
+    tk.add_argument("--brief", action="store_true", help="仅小型低风险任务，使用单次本地终审")
+    tk.add_argument("--advance", action="store_true", help="本次评审明确通过后复验并推进")
     tk.add_argument("--name")
     tk.add_argument("--level")
     tk.add_argument("--reason", default="")
@@ -510,6 +539,7 @@ def main(argv=None):
     p.add_argument("--home", default="~")
     p.add_argument("--target", action="append", choices=["claude", "codex", "cursor"])
     p.add_argument("--project")
+    p.add_argument("--cursor-user-rules", action="store_true", help="已粘贴个人规则时仅同步项目专项分册")
     sub = p.add_subparsers(dest="cmd", required=True)
     register_checks(sub)
     register_workflows(sub)

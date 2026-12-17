@@ -36,7 +36,30 @@ SEQUENCE = re.compile(rf'(?:先(?:帮我)?(?:分析|{LOOK}|定位)|(?<!只)帮�
 INQUIRY = re.compile(rf'(?<!再)(?<!然后){LOOK}|只帮我看|(?:仅|只)(?:出|做|给|提供)(?:设计|分析|评估|建议|方案)|风险有哪些|有问题吗|影响哪些|有没有(?:问题|影响|风险|隐患)|会不会(?:有)?影响|有(?:什么|哪些)影响|有影响吗')
 
 
-def route(prompt):
+GAME = re.compile(r"(?:做|创作|制作|设计|重做|续做|开发|评审|试玩|优化|改进|继续).{0,8}游戏|"
+                  r"游戏.{0,12}(?:不好玩|手感|玩法|画面|关卡|美术|体验|提示词|太丑|操作|战斗)|"
+                  r"(?:关卡|玩法|游戏).{0,8}(?:没意思|不好玩|太重复)|(?:改|设计|制作|重做).{0,5}关卡")
+TECHNICAL = re.compile(r"(?:只|仅|单纯|修复|排查|修).{0,12}(?:崩溃|打包|编译|报错|接口|闪退|安装|启动失败)|"
+                       r"(?:讨论|评价|分析).{0,6}(?:别人|他人)的游戏|不(?:要)?(?:改|做|设计|调整)游戏")
+FOLLOW_UP = re.compile(r"(?:继续|接着做|往下做|继续做)[啊昂吧呀呢！!。 ]*")
+
+
+def game_request(text, cwd=None):
+    if TECHNICAL.search(text):
+        return False
+    if GAME.search(text):
+        return True
+    if not cwd or not FOLLOW_UP.fullmatch(text) or not isinstance(cwd, str):
+        return False
+    try:
+        base = Path(cwd)
+        return ((base/"project.godot").is_file() or (base/"ProjectSettings/ProjectVersion.txt").is_file()
+                or any(base.glob("*.uproject")))
+    except (OSError, ValueError):
+        return False
+
+
+def route(prompt, cwd=None):
     # A truncated request can lose a final read-only constraint. Defer to the full conversation.
     if len(prompt) > 8192:
         return ''
@@ -46,11 +69,13 @@ def route(prompt):
     if AUDIT.search(text):
         return '证据核对：按 rs-reasoning-integrity 区分原始材料与推断。'
     if not JAVA.search(text):
+        if game_request(text, cwd):
+            return '若当前任务是游戏创作或评审，按 rs-game-design 延续已确认目标，先验证可玩片段。保留只读与范围限制。'
         return ''
     # Domain recognition alone is never authorization. Keep constraints in the original prompt.
     text, limits = LIMIT.subn(" ",text)
     text = SEQUENCE.sub("",text)
-    if PLAN.search(text) or INQUIRY.search(text):
+    if PLAN.search(text) or INQUIRY.search(text) or re.search(r"不改代码|解释一下|只想知道",text):
         return 'Java 分析：按用户限定范围评估。'
     mutation = (CHANGE.search(text) or INTENT.search(text)) and not (READ.search(text) or QUESTION.search(text))
     if not mutation:
@@ -100,7 +125,7 @@ def main():
         if not isinstance(prompt, str):
             return
         home = Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex').expanduser()
-        msg = drift(home) or route(prompt)
+        msg = drift(home) or route(prompt, data.get("cwd"))
         if msg:
             print(json.dumps({'hookSpecificOutput': {'hookEventName':'UserPromptSubmit',
                                                       'additionalContext':msg}}, ensure_ascii=False))

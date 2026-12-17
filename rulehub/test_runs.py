@@ -70,7 +70,11 @@ def execute(tpath, kind, cmd, cwd, original):
     files.commit({task: original, **{p: files.read(p) for p in updates}}, updates)
     current = source_digest(cwd)
     valid = run and run.scope != "blocked" and run.project == os.path.realpath(cwd)
-    if kind == "green" and (not valid or run.scope != "full"):
+    state = json.loads(original)
+    brief = state.get("brief") and state.get("level") == "小"
+    if kind == "green" and (not valid or (not brief and run.scope != "full")):
+        if brief:
+            raise ValueError("简化任务需要本工程的独立测试命令，不能跳过或切换工程")
         raise ValueError("绿阶段要求本工程的独立全套测试命令，不能跳过、过滤或切换工程")
     if kind == "red" and not valid:
         raise ValueError("红阶段需要当前工程的测试命令")
@@ -88,7 +92,7 @@ def execute(tpath, kind, cmd, cwd, original):
         raise ValueError("未发现可复核的测试失败依据，检查命令和环境")
     if kind == "green":
         if r.returncode != 0 or incomplete(output):
-            raise ValueError(f"全套测试失败、跳过或未执行，命令退出码 {r.returncode}\n" + out)
+            raise ValueError(f"测试失败、跳过或未执行，命令退出码 {r.returncode}\n" + out)
         reports = fresh_reports(cwd, token, run.name)
         if reports and counts and reports != counts:
             raise ValueError("本轮 XML 与控制台汇总不一致，请核实模块与执行范围")
@@ -117,7 +121,8 @@ def run_record(tpath, kind):
                 return None
             if counts["failed"] or counts["skipped"] or counts["passed"] <= 0 or counts["passed"] != counts["total"]:
                 return None
-            if not state.get("project") or not data.get("full") or data.get("project") != project_id(state["project"]) or (
+            if not state.get("project") or (not data.get("full") and not (
+                    state.get("brief") and state.get("level") == "小")) or data.get("project") != project_id(state["project"]) or (
                     data.get("digest") != source_digest(state["project"])):
                 return None
         return data

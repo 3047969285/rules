@@ -21,13 +21,6 @@
   ],
   "java": {
     "required": [
-      "java-01-arch.mdc",
-      "java-05-code-style.mdc",
-      "java-07-javadoc.mdc",
-      "java-08-workflow.mdc",
-      "java-09-checklist.mdc",
-      "java-10-config-boundary.mdc",
-      "java-11-artifact-boundary.mdc",
       "java-12-pipeline.mdc"
     ],
     "conditional": [
@@ -59,6 +52,21 @@
           "java-06-error-log-security.mdc"
         ]
       }
+    ],
+    "delivery": [
+      "java-09-checklist.mdc"
+    ],
+    "byIntent": [
+      "java-01-arch.mdc",
+      "java-02-controller-service.mdc",
+      "java-03-mapper-xml.mdc",
+      "java-04-naming-constants.mdc",
+      "java-05-code-style.mdc",
+      "java-06-error-log-security.mdc",
+      "java-07-javadoc.mdc",
+      "java-08-workflow.mdc",
+      "java-10-config-boundary.mdc",
+      "java-11-artifact-boundary.mdc"
     ]
   },
   "mapperXml": {

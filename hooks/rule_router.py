@@ -8,17 +8,16 @@ import sys
 from _cfg import enabled, read_violations, trial_rules
 from rulehub import experiment
 
-JAVA = r"(?<![A-Za-z])[Jj]ava(?![A-Za-z])|\.java\b|Spring ?Boot|[Mm]y[Bb]atis|[Mm]apper"
+# 插件与独立 V4 路由读取同一份意图判断。仅客户端返回格式不同。
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "codex-profile"))
+from codex_router import QUOTED, READ, PLAN, game_request, route
+
 PROMPT_REQUEST = re.compile(r"(?:整理|生成|优化|写|改写|设计|给.{0,4}一[个份段]).{0,10}(?:提示词|prompt)", re.I)
 ROUTES = [
     (r"设计模式|复用边界|架构(?:选型|取舍|优化|设计|评审)", "rs-00-architect-stance", "按变化选择复用方式"),
-    (r"(?:做|制作|设计|续做|开发|评审).{0,6}游戏|游戏.{0,10}(?:不好玩|手感|玩法|画面)", "rs-game-design", "游戏创作与评审"),
     (r"直接(做|实现|写|改)|改工程|跑通|写脚本|交付可用", "rs-agent-exec-minimal", "用户要求直接实现或交付"),
     (r"交付|提交|发布|上线|验收|做完|完成了吗|review|审查", "rs-quality-gate-advisor", "实际交付前质量闸门"),
-    (r"爸爸|老公|宝贝|撒娇|调情|亲密|骚|涩|女朋友", "rs-reply-style-girlfriend-pro", "用户用亲密口吻"),
-    (r"爸爸|老公|宝贝|撒娇|调情|亲密|骚|涩", "rs-01-allow-explicit-intimacy", "成人亲密表达边界"),
     (r"规则体系|规则索引|规则维护|(?:添加|新增|加|更新|合并).{0,8}规则|\.mdc|rule-manifest|force-all", "rs-00-rule-index 和 rs-rule-maintenance", "规则维护或路由不清"),
-    (r"(?s)(?=.*(?:" + JAVA + r"))(?=.*(?:写|改|实现|开发|新增|添加|修复|重构|做个|加个|需求|功能)).*", "rule-hub:backend-flow", "按 java-12-pipeline 判级"),
     (r"(模板|template).{0,10}(docx|xlsx?|文档)|(docx|xlsx?).{0,10}(模板|template)", "项目模板规则", "核对当前项目的模板规则和原文件，仅在缺失必要材料时说明影响"),
 ]
 BASE = "【规则体系路由】沿用本轮授权和只读限制，按需读分册。"
@@ -36,7 +35,8 @@ def sync_warning():
 
 def experiment_notice():
     stamp = os.path.join(os.environ.get("RULEHUB_CACHE") or os.path.expanduser("~/.cache/rulehub"), "experiment_notice")
-    return experiment.notice(read_violations(), trial_rules(), stamp)
+    trials = trial_rules()
+    return experiment.notice(read_violations(), trials, stamp) if trials else ""
 
 
 PROMPT_FORMAT = (
@@ -49,9 +49,19 @@ def main():
     if not enabled("rule_router"):
         return
     data = json.load(sys.stdin)
-    prompt = data.get("prompt", "")
-    read_only = re.search(r"只读|只(?:看|要分析|分析|给方案)|不要修改|不改(?:动|写)?\s*Java|先不要|有没有影响|有何影响|有问题吗|帮我看看(?!再)|\breview\b", prompt, re.I)
+    prompt = data.get("prompt")
+    if not isinstance(prompt, str) or len(prompt) > 8192:
+        return
+    prompt = QUOTED.sub(" ", prompt).strip()
+    hint = route(prompt)
+    read_only = READ.search(prompt) or PLAN.search(prompt)
     hits = []
+    if hint.startswith("Java 变更") or (re.search(r"写\s*Java\s*mapper",prompt,re.I) and not read_only):
+        hits.append("- 先用 Skill 工具加载 rule-hub:backend-flow（按 java-12-pipeline 判级）")
+    if game_request(prompt, data.get("cwd")):
+        hits.append("- 仅游戏创作或评审查 rs-game-design，沿用本轮目标和限制。")
+    if re.search(r"(?:请|用|切换|模仿|扮演|像|叫我).{0,8}(?:女朋友|撒娇|亲密|调情|宝贝|老公|爸爸)", prompt):
+        hits.append("- 明确要求个性化风格时查 rs-reply-style-girlfriend-pro，涉及亲密表达再查 rs-01-allow-explicit-intimacy。")
     for pat, skill, why in ROUTES:
         if read_only and skill in {"rule-hub:backend-flow", "rs-agent-exec-minimal"}:
             continue

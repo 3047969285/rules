@@ -1,6 +1,6 @@
 ---
-description: 【按需Read全文·防截断】Java Controller 和 Service/ServiceImpl 层规范（强制）
-globs: "**/*.java"
+description: Java Controller 和 Service/ServiceImpl 层规范
+when: 修改 Controller、Service、实现类或其契约时读取。
 alwaysApply: false
 ---
 

@@ -1,6 +1,6 @@
 ---
-description: 【按需Read全文·防截断】Java 代码格式、OOP、集合、并发、控制语句规范（强制）
-globs: "**/*.java"
+description: Java 代码格式、OOP、集合、并发、控制语句规范
+when: 修改 Java 源码时读取。
 alwaysApply: false
 ---
 

@@ -45,7 +45,7 @@
   },
   "java-09-checklist": {
     "hooks": [
-      "stop_gate: 修改 Java 或 Mapper XML 后按工程核对构建退出结果"
+      "stop_gate: 合并结束检查，按工程核对 Java 或 Mapper XML 改动后的有效构建"
     ]
   },
   "java-10-config-boundary": {
@@ -146,7 +146,7 @@
   "java-12-pipeline": {
     "hooks": [
       "stage_gate 检查接口、事务、Mapper 变更与阶段，核对已审文档和工程相对路径",
-      "rulehub task 核对红绿结果、评审材料与报告版本，终审核对实现评审与源码、资源和构建输入摘要，支持重开阶段、升级任务和按会话限时跳过"
+      "rulehub task 按等级核对相关用例或红绿结果、评审材料与报告版本，终审核对实现评审与源码、资源和构建输入摘要，支持重开阶段、升级任务和按会话限时跳过"
     ],
     "manual": "难度判断是否合理靠评审员抽查"
   },

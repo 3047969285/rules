@@ -55,11 +55,13 @@ class EvidenceCases(cli.HookRunner, unittest.TestCase):
         self.assertIsNone(self.gate(calls + [SAY("3 项测试全部通过")]))
         self.assertIsNotNone(self.gate(calls + [SAY("6 项测试全部通过")]))
 
-    def test_filtered_rerun_supersedes_previous_success(self):
+    def test_successful_supplement_preserves_full_but_does_not_add_counts(self):
         calls = [U("测试"), USE("a", "Bash", command="pytest", workdir=self.proj), RES("a", "3 passed")]
         for cmd in ("PYTEST_ADDOPTS=-kone pytest", "pytest -k one"):
             bad = USE("b", "Bash", command=cmd, workdir=self.proj)
-            self.assertIsNotNone(self.gate(calls+[bad, RES("b", "1 passed"), SAY("全部通过")]))
+            self.assertIsNone(self.gate(calls+[bad, RES("b", "1 passed"), SAY("全部通过")]))
+            self.assertIsNotNone(self.gate(calls+[bad, RES("b", "1 passed"), SAY("4 项测试通过")]))
+            self.assertIsNotNone(self.gate(calls+[bad, RES("b", "1 failed"), SAY("全部通过")]))
 
     def test_mixed_suites_same_project(self):
         calls = [U("测试"), USE("a", "Bash", command="pytest", workdir=self.proj), RES("a", "3 passed"),

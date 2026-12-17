@@ -1,6 +1,6 @@
 ---
 description: 按需 Java 配置边界 默认不写 yml 仅白名单项可外置
-globs: "**/*.{java,xml,yml,yaml}"
+when: 改动 Java 工程配置或引入配置读取时使用。普通 YAML 不触发。
 alwaysApply: false
 ---
 

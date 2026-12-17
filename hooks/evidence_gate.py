@@ -5,13 +5,13 @@ import os
 import re
 import sys
 
-from _cfg import changes, enabled, log_violation, reviewers, trial
+from _cfg import enabled, log_violation, reviewers, trial
 from rulehub.experiment import VERDICT_HINT
 from rulehub import preflight
-from rulehub.verification import inspect_run, is_source, project_root
+from rulehub.verification import has_tests, is_source, project_root, test_attempts
 from rulehub.claims import TestReport, claims, targeted_only, verify_suites
 from _secrets import redact
-from stop_gate import is_real_user, obj, outcome, running_session, text_of
+from stop_gate import compile_problem, obj, read_turn
 from rulehub.review_run import ask_reviewer, extract_json
 from rulehub.reviewer import IDS, instructions
 
@@ -22,88 +22,6 @@ CODE_EXT = (".py", ".java", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts"
             ".html", ".css", ".swift", ".kt", ".go", ".rs", ".c", ".cpp", ".h", ".sql", ".gradle",
             ".dart", ".cs", ".gd", ".lua", ".ini", ".cfg", ".csv", ".tres")
 KEY_LINE = re.compile(r"Ran \d+ tests?|^OK\b|FAILED|passed|failed|Error|Traceback|✔|✘|错误|失败")
-
-
-def codex_turn(payloads, cwd, last):
-    """按调用标识关联 Codex 操作和实际退出状态，异步轮询沿用原命令标识。"""
-    prompt, uses, results, succeeded = "", [], {}, set()
-    sessions, polls, final = {}, {}, ""
-    for item in payloads:
-        kind, name, uid = item.get("type"), item.get("name"), item.get("call_id")
-        if kind == "message":
-            content = item.get("content") or []
-            text = "\n".join(str(c.get("text", "")) for c in content if isinstance(c, dict))
-            if item.get("role") == "user":
-                prompt = text
-            elif item.get("role") == "assistant" and item.get("phase") != "commentary":
-                final = text
-        elif kind in ("custom_tool_call", "function_call") and isinstance(uid, str):
-            args = obj(item.get("arguments"))
-            if name == "apply_patch":
-                patch = {"tool_name": name, "tool_input": item.get("input") or args, "cwd": cwd}
-                for change in changes(patch):
-                    uses.append({"name":"Edit", "id":uid, "input":{"file_path":change["file_path"]}})
-            elif name == "write_stdin" and str(args.get("session_id")) in sessions:
-                polls[uid] = sessions[str(args["session_id"])]
-            elif name in ("exec_command", "shell_command"):
-                uses.append({"name":"Bash", "id":uid, "input":{"command":args.get("cmd", args.get("command", "")), "workdir":args.get("workdir") or cwd}})
-            else:
-                uses.append({"name":name, "id":uid})
-        elif kind in ("function_call_output", "custom_tool_call_output") and isinstance(uid, str):
-            ref = polls.get(uid, uid)
-            output = str(item.get("output", ""))
-            running = running_session(output)
-            if running:
-                sessions[running] = ref
-            elif outcome(item) is True:
-                succeeded.add(ref)
-            payload = obj(output).get("output", output)
-            results[ref] = (results.get(ref, "") + "\n" + str(payload)).strip()
-    uses = [u for u in uses if u["name"] != "Edit" or u["id"] in succeeded]
-    return prompt, uses, results, last or final, succeeded
-
-
-def parse_turn(path, cwd=None, last=None):
-    """返回 (用户原话, 本轮工具调用列表, 工具结果表, 最终回答)"""
-    entries, payloads = [], []
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            try:
-                entry = json.loads(line)
-                if not isinstance(entry, dict):
-                    continue
-                item = obj(entry.get("payload"))
-                if entry.get("type") == "response_item":
-                    if item.get("type") == "message" and item.get("role") == "user":
-                        payloads.clear()
-                    payloads.append(item)
-                elif entry.get("type") in ("assistant", "user"):
-                    if is_real_user(entry):
-                        entries.clear()
-                    entries.append(entry)
-            except ValueError:
-                pass
-    if payloads:
-        return codex_turn(payloads, cwd, last)
-    start = max((i for i, e in enumerate(entries) if is_real_user(e)), default=-1)
-    prompt = text_of(entries[start]["message"]["content"]) if start >= 0 else ""
-    uses, results, final, succeeded = [], {}, "", set()
-    for e in entries[start + 1:]:
-        content = (e.get("message") or {}).get("content")
-        if not isinstance(content, list):
-            continue
-        if e.get("type") == "assistant":
-            uses += [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
-            text = text_of(content)
-            final = text if text.strip() else final
-        else:
-            for b in content:
-                if isinstance(b, dict) and b.get("type") == "tool_result":
-                    results[b.get("tool_use_id")] = text_of(b.get("content"))
-                    if b.get("tool_use_id") and not b.get("is_error") and b.get("exit_code", 0) == 0:
-                        succeeded.add(b["tool_use_id"])
-    uses = [u for u in uses if u.get("name") not in EDIT_TOOLS or u.get("id") in succeeded]
-    return prompt, uses, results, final, succeeded
 
 
 def code_edits(uses):
@@ -135,7 +53,7 @@ def evidence_problem(uses, final, succeeded, results):
         root = project_root(location, tests=True)
         if not root and explicit and os.path.isabs(location):
             root = os.path.dirname(os.path.realpath(location))
-        if root and (explicit or not is_source(location) or root in relevant):
+        if root and (explicit or root in relevant or (not is_source(location) and has_tests(root))):
             relevant[root] = index
     if relevant or explicit:
         report = TestReport(counts, targeted_only(final))
@@ -157,8 +75,7 @@ def packet(prompt, uses, results, final):
             raw = inp.get("command", "")
             cmd, out = redact(str(raw)), redact(results.get(u.get("id"), ""))
             # 复核摘要可标注脚本中的测试片段。认定成功时始终核对原始整条命令。
-            parts = re.split(r"[;&|\n]+", raw) if isinstance(raw, str) else [raw]
-            test = next((run.name for part in parts if (run := inspect_run(part, None))), "无")
+            test = next((run.name for run in test_attempts(raw, None)), "无")
             key = " | ".join(l.strip() for l in out.splitlines() if KEY_LINE.search(l))[:300]
             ops.append(f"Bash: {clip(cmd, 400)} [含测试命令: {test}]\n  输出: {clip(out, 1600)}"
                        + (f"\n  关键行: {key}" if key and len(out) > 1600 else ""))
@@ -186,25 +103,33 @@ def block(reason):
 
 
 def main():
-    if not enabled("evidence_gate"):
+    combined = "--all" in sys.argv[1:]
+    evidence = enabled("evidence_gate")
+    if not evidence and not (combined and enabled("stop_gate")):
         return
-    data = json.load(sys.stdin)
-    if data.get("stop_hook_active") or not data.get("transcript_path"):
+    data = obj(sys.stdin.read())
+    if data.get("stop_hook_active") or not isinstance(data.get("transcript_path"), str):
         return
-    prompt, uses, results, final, succeeded = parse_turn(data["transcript_path"], data.get("cwd"), data.get("last_assistant_message"))
-    if not final:
+    try:
+        cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else None
+        events = read_turn(data["transcript_path"], cwd)
+    except (OSError, ValueError):
+        print(json.dumps({"systemMessage": "未能读取本轮工具记录，请手动复核编译与测试。"}, ensure_ascii=False))
         return
-    if data.get("cwd"):
-        for use in uses:
-            if use.get("name") == "Bash":
-                params = use.setdefault("input", {})
-                params["workdir"] = os.path.join(data["cwd"], params.get("workdir") or ".")
+    reason = compile_problem(events) if combined else ""
+    final = data.get("last_assistant_message") or events.final
+    if not evidence or not final:
+        return block(reason) if reason else None
+    prompt, results = events.prompt, events.results
+    succeeded = {uid for uid, ok in events.status.items() if ok or (ok is None and uid in events.returned)}
+    uses = [u for u in events.uses if u["name"] not in EDIT_TOOLS or u["id"] in succeeded]
     problem = evidence_problem(uses, final, succeeded, results)
     if problem:
         log_violation("evidence_gate", problem[0], problem[1][:120])
         if not trial(problem[0]):
-            block("证据闸门（规则 " + problem[0] + "）：" + problem[1] + "\n" + VERDICT_HINT)
-            return
+            reason = (reason + "\n证据闸门（规则 " + problem[0] + "）：" + problem[1] + "\n" + VERDICT_HINT).strip()
+    if reason:
+        return block(reason)
     if enabled("rule_review") and (uses or find_claim(final)):
         turn = data.get("turn_id")
         if isinstance(turn, str) and turn.strip() and turn == os.environ.get("RULEHUB_REVIEW_TURN"):

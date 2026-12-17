@@ -1,6 +1,6 @@
 ---
-description: 【按需Read全文·防截断】Java 分层架构、产出物最小化、复用判断原则（强制）
-globs: "**/*.{java,xml}"
+description: Java 分层架构、产出物最小化、复用判断原则
+when: 修改 Java 分层、调用方向、复用边界或新增类型时读取。
 alwaysApply: false
 ---
 

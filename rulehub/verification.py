@@ -1,4 +1,5 @@
 """提取独立测试命令的工程与范围，无法确认时不把它当作全套成功。"""
+import json
 import os
 import re
 import shlex
@@ -51,6 +52,26 @@ def project_root(path, *, tests=False):
     return candidate
 
 
+def has_tests(root):
+    """有明确的现有测试才要求自动测试。显式声称通过时始终核验证据。"""
+    path = Path(root)
+    if any((path/d).is_dir() for d in ("tests", "test", "__tests__", "src/test")):
+        return True
+    if (path/"package.json").is_file():
+        try:
+            data = json.loads((path/"package.json").read_bytes())
+            scripts = data.get("scripts", {})
+            if any(k == "test" or k.startswith("test:") for k in scripts):
+                return True
+        except (OSError, ValueError, TypeError, AttributeError):
+            return True
+        for folder in (path, path/"src"):
+            if any(next(folder.glob(p), None) for p in ("*.test.*", "*.spec.*", "__tests__")):
+                return True
+        return any((path/m).is_file() for m in PROJECT_FILES if m != "package.json")
+    return True
+
+
 def parse_command(command, cwd):
     """编译和测试共用单条命令边界。保留原工作目录，拒绝复合命令。"""
     if isinstance(command, list):
@@ -80,6 +101,11 @@ def java_target(exe, args, cwd, goals):
     """解析 Maven、Gradle 工程选项及实际目标，选项中的路径不能充当构建目标。"""
     maven = exe.startswith("mvn")
     options = ("-f", "--file") if maven else ("-p", "--project-dir")
+    values = ({"-P", "--activate-profiles", "-s", "--settings", "-gs", "--global-settings",
+               "-l", "--log-file", "-T", "--threads", "-pl", "--projects", "-rf", "--resume-from",
+               "-t", "--toolchains", "-D", "--define", "-b", "--builder"} if maven else
+              {"-x", "--exclude-task", "-I", "--init-script", "--tests", "--group", "--task",
+               "--console", "--warning-mode", "--max-workers", "-g", "--gradle-user-home"})
     rest, run = iter(args), False
     for a in rest:
         key, eq, val = a.partition("=")
@@ -94,24 +120,48 @@ def java_target(exe, args, cwd, goals):
             cwd = os.path.join(cwd or ".", os.path.expanduser(target))
             if maven and cwd.endswith(".xml"):
                 cwd = os.path.dirname(cwd)
+        elif a in values:
+            if not next(rest, ""):
+                return False, None
         elif a in goals:
             run = True
     return run, cwd
 
 
 JAVA_TESTS = {"mvn": {"test", "verify", "install", "package"}, "gradle": {"test", "check", "build"}}
-JAVA_BUILDS = {"compile", "compileJava", "classes"}.union(*JAVA_TESTS.values())
+JAVA_BUILDS = {"mvn": JAVA_TESTS["mvn"] | {"compile", "test-compile"},
+               "gradle": {"compileJava", "classes", "test", "build", "check"}}
+JAVA_LIMITS = ("-pl", "-rf", "--resume-from", "--projects", "-x", "--exclude-task",
+               "-Dmaven.main.skip", "-Dmaven.compiler.skip")
 
 
-def build_project(command, cwd):
-    """构建和测试使用同一工具别名与工程解析，编译另有独立目标。"""
+def build_project(command, cwd, output=""):
+    """编译证据按对应构建器判定。参数、排除任务和裁剪模块不充当全工程编译。"""
     exe, args, cwd = parse_command(command, cwd)
-    if not cwd or ALIASES.get(exe, exe) not in JAVA_TESTS:
+    name = ALIASES.get(exe, exe)
+    if not cwd:
         return None
-    if any(a in NO_RUN or a in ("-v", "--fail-never", "-fn", "-m") for a in args):
+    if name == "rulehub" and args[:2] == ["task", "green"]:
+        run = task_run(args, cwd, False)
+        if not run or run.scope == "blocked":
+            return None
+        if "--project" in args:
+            cwd = os.path.join(cwd, os.path.expanduser(args[args.index("--project")+1]))
+        return build_project(args[args.index("--cmd")+1], cwd, output)
+    if name not in JAVA_BUILDS:
         return None
-    goal, cwd = java_target(exe, args, cwd, JAVA_BUILDS)
-    return project_root(cwd) if goal and cwd else None
+    for a in args:
+        if a.partition("=")[0] in NO_RUN or a in ("-v", "--fail-never", "-fn", "-m", "-N", "--non-recursive"):
+            return None
+        if a.startswith(JAVA_LIMITS) and not (a.startswith("-D") and a.endswith("=false")):
+            return None
+    goals = JAVA_BUILDS[name]
+    if name == "gradle" and "check" in args and not re.search(
+            r"(?m)^> Task (?:[^\s:]*:)+compileJava(?: UP-TO-DATE| FROM-CACHE)?[ \t]*$", output):
+        goals = goals - {"check"}
+    goal, target = java_target(name, args, cwd, goals)
+    root = project_root(target) if goal and target else None
+    return root if root and matches_project(root, name) else None
 
 
 def java_scope(exe, args, cwd):
@@ -227,6 +277,8 @@ def task_run(args, cwd, filtered):
     """任务包装命令使用内层 Java 工程去重，只认外层绿阶段的成功汇总。"""
     if args[:2] not in (["task", "green"], ["task", "red"]) or "--cmd" not in args:
         return None
+    if args.count("--cmd") != 1 or args.count("--project") > 1:
+        return None
     if "--project" in args:
         pos = args.index("--project")+1
         if pos >= len(args):
@@ -238,8 +290,8 @@ def task_run(args, cwd, filtered):
     inner = inspect_run(args[pos], cwd, java_only=True)
     if not inner:
         return None
-    full = args[1] == "green" and inner.scope == "full" and not filtered
-    return TestRun(inner.name, inner.project, "full" if full else "blocked", "rulehub")
+    scope = inner.scope if args[1] == "green" and not filtered else "blocked"
+    return TestRun(inner.name, inner.project, scope, "rulehub" if scope == "full" else "rulehub-selected")
 
 
 def inspect_run(command, cwd, *, java_only=False):
@@ -273,6 +325,36 @@ def inspect_run(command, cwd, *, java_only=False):
     elif scope == "full" and filtered:
         scope = "targeted"
     return TestRun(name, os.path.realpath(project) if project else None, scope, name)
+
+
+def test_attempts(command, cwd):
+    """复合命令中的测试只使旧记录失效，命令整体退出码不证明子命令成功。"""
+    direct = inspect_run(command, cwd)
+    if direct:
+        yield direct
+        return
+    if isinstance(command, list) and len(command) == 3 and command[1] in ("-c", "-lc"):
+        command = command[-1]
+    if not isinstance(command, str) or not re.search(r"[;&|<>\n]", command):
+        return
+    try:
+        lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        pieces = list(lexer)
+    except ValueError:
+        return
+    args = []
+    for token in [*pieces, ";"]:
+        if not re.fullmatch(r"[;&|<>()]+", token):
+            args.append(token)
+            continue
+        if len(args) == 2 and args[0] == "cd":
+            cwd = os.path.join(cwd or ".", os.path.expanduser(args[1]))
+        elif args:
+            run = inspect_run(args, cwd)
+            if run:
+                yield run._replace(scope="blocked")
+        args.clear()
 
 
 def suite(command, cwd, *, java_only=False):

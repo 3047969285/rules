@@ -1,6 +1,6 @@
 ---
-description: 【按需Read全文·防截断】Java 异常处理、日志、安全规范（强制）
-globs: "**/*.java"
+description: Java 异常处理、日志、安全规范
+when: 改动 Java 异常、日志、安全校验或权限时读取。
 alwaysApply: false
 ---
 

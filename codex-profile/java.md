@@ -1,1 +1,1 @@
-Java 变更按 12-pipeline 说明判级和验证，标准方案查 08-workflow。按改动读 01-arch、02-controller-service、03-mapper-xml、04-naming-constants、05-code-style、06-error-log-security。改方法读 07-javadoc，配置和产物查 10-config-boundary、11-artifact-boundary，按 09-checklist 核实最后一次改动后对应工程编译成功。
+Java 变更按 12-pipeline 判级并选读分册，交付按 09-checklist 核实最后一次改动后对应工程编译成功。

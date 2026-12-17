@@ -1,6 +1,6 @@
 ---
-description: 【按需Read全文·防截断】Java JavaDoc 与注释规范（强制，违反最频繁，必须严格遵守）
-globs: "**/*.java"
+description: Java JavaDoc 与注释规范
+when: 新增或修改 Java 方法、构造器及注释时读取。
 alwaysApply: false
 ---
 

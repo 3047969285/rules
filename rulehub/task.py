@@ -198,7 +198,9 @@ def make_task_dir(proj, slug):
     raise TaskError("无法创建任务目录")
 
 
-def new_task(project, name, level, reason):
+def new_task(project, name, level, reason, *, brief=False):
+    if brief and level != "小":
+        raise TaskError("简化流程仅适用于小型低风险改动")
     if level not in STAGES:
         raise TaskError(f"难度只能是 小 或 标准，极简不需要任务，用户要求直接做用 skip；收到 {level!r}")
     if not reason.strip():
@@ -213,11 +215,11 @@ def new_task(project, name, level, reason):
         raise TaskError(f"该项目还有未完成的任务 {current}，先完成它")
     slug = re.sub(r"[^A-Za-z0-9-]+", "-", name).strip("-") or "task-" + sha(name)[:6]
     tpath = make_task_dir(proj, slug)
-    for stage in STAGES[level]:
+    for stage in ([] if brief else STAGES[level]):
         if stage in ARTIFACT:
             with open(os.path.join(tpath, ARTIFACT[stage]), "w", encoding="utf-8") as f:
                 f.write(TEMPLATES[stage](level))
-    save_state(tpath, {"level": level, "reason": review_run.redact(reason), "project": proj, "name": review_run.redact(name), "stages": [], "done": False,
+    save_state(tpath, {"level": level, "brief": brief, "reason": review_run.redact(reason), "project": proj, "name": review_run.redact(name), "stages": [], "done": False,
                        "created": time.time(), "files_written": [], "last_source_write": 0, "reviews": {}})
     return tpath
 
@@ -253,7 +255,8 @@ def end_skip(project, session_id):
 
 
 def next_stage(state):
-    return next((s for s in STAGES[state["level"]] if s not in state["stages"]), None)
+    stages = ("final",) if state.get("brief") and state["level"] == "小" else STAGES[state["level"]]
+    return next((s for s in stages if s not in state["stages"]), None)
 
 
 def check_previous(tpath, state):
@@ -267,7 +270,7 @@ def reopen(tpath, stage, escalate=False, reason=""):
     if escalate:
         if state["level"] != "小" or not reason.strip():
             raise TaskError("仅小型任务可升级到标准，须说明 --reason")
-        state.update(level="标准", reason=review_run.redact(reason))
+        state.update(level="标准", brief=False, reason=review_run.redact(reason))
         stage = "prd"
     order = STAGES[state["level"]]
     if stage not in order or (not escalate and stage not in state["stages"]):
@@ -357,7 +360,7 @@ def stage_inputs(tpath, stage, *, advancing=False):
     inputs = [ARTIFACT[s] for s in [*state["stages"], stage] if s in ARTIFACT]
     if stage in ("tests", "impl", "final"):
         inputs.extend(("red.json", "green.json"))
-    if stage == "final":
+    if stage == "final" and not state.get("brief"):
         inputs.append("reviews/impl.md")
     inputs.append(f"reviews/{stage}.md")
     for name in inputs:
@@ -379,9 +382,11 @@ def stage_inputs(tpath, stage, *, advancing=False):
     elif stage in ("impl", "final"):
         green = run_record(tpath, "green")
         if not green or green["exit"] != 0 or green["time"] < state["last_source_write"]:
+            if state.get("brief"):
+                raise TaskError("需要在最后一次修改后用 green 登记本工程相关测试")
             raise TaskError("需要在最后一次修改源码之后有一次绿的全套测试记录：rulehub task green --cmd \"<测试命令>\"")
         digest = green["digest"]
-        if stage == "final":
+        if stage == "final" and not state.get("brief"):
             impl = state["reviews"].get("impl", {})
             report = original[Path(tpath)/"reviews/impl.md"]
             if (impl.get("verdict") not in ("pass", "skipped") or impl.get("source_digest") != digest
@@ -407,6 +412,8 @@ def external_verdict(prompt, authorized):
 
 def review(tpath, stage, *, allow_external=False, local=None, note=""):
     state, original, digest = stage_inputs(tpath, stage)
+    if state.get("brief") and not local:
+        raise TaskError("小型简化任务须本地独立复核并附依据")
     reviewed = stamp(tpath, state, stage)
     if local is not None:
         if local not in ("pass", "fail") or not note.strip() or allow_external:
@@ -488,7 +495,7 @@ def tests_allowed(path, session_id=""):
     if not t:
         return False
     state = load_state(t)
-    return state["level"] == "跳过" or ("prd" if state["level"] == "小" else "api") in state["stages"]
+    return state["level"] == "跳过" or state.get("brief", False) or ("prd" if state["level"] == "小" else "api") in state["stages"]
 
 
 def session_files(session_id, proj):
@@ -542,12 +549,13 @@ def gate_decision(path, session_id="", *, standard=False, multiple=False, previe
         check_previous(t, state)
     except TaskError as error:
         return "deny", str(error)
-    if is_test_file(path):
+    brief = state.get("brief") and state["level"] == "小"
+    if is_test_file(path) and not brief:
         need = "prd" if state["level"] == "小" else "api"
         if need not in state["stages"]:
             return "deny", f"测试要在{'需求' if need == 'prd' else '接口'}阶段通过评审之后才能写。当前任务 {t}\n下一步: rulehub task review {next_stage(state)}"
         return None
-    if "tests" not in state["stages"]:
+    if not brief and "tests" not in state["stages"]:
         return "deny", f"先写测试并留下红的记录、通过测试阶段评审，才能写实现。当前下一阶段是 {next_stage(state)}。任务 {t}"
     if state["level"] == "标准":
         entries = manifest(read(os.path.join(t, "api.md")))

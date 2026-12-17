@@ -67,120 +67,139 @@ def outcome(block):
     return None
 
 
-class BuildEvidence:
-    """隔离不同轮次的构建、写入和异步命令结果。"""
+class Turn:
+    """同一轮按调用顺序保存操作。编译和测试共用工具结果与异步状态。"""
 
-    def __init__(self):
-        self.events = {}
-        self.results = {}
-        self.sessions = {}
-        self.polls = {}
+    def __init__(self, cwd):
+        self.cwd = cwd
+        self.prompt = self.final = ""
+        self.uses, self.results, self.status = [], {}, {}
+        self.returned = set()
+        self.sessions, self.polls, self.seen = {}, {}, set()
 
-    def record(self, block, entry, cwd, uid):
-        """将两种客户端的工具调用归一到编译、改动和异步轮询事件。"""
+    def finish(self, uid, block):
+        uid = self.polls.get(uid, uid)
+        claude = block.get("type") == "tool_result"
+        output = text_of(block.get("content")) if claude else str(block.get("output", ""))
+        running = running_session(output) if not claude else None
+        if running:
+            self.sessions[running] = uid
+        else:
+            success = outcome(block)
+            if self.status.get(uid) is not False and (success is not None or uid not in self.status):
+                self.status[uid] = success
+        # Claude 未设置 is_error 的工具结果仍可作为测试输出，编译单独要求明确状态。
+        if claude and self.status.get(uid) is None:
+            self.returned.add(uid)
+        chunk = str(obj(output).get("output", output))
+        self.results[uid] = (self.results.get(uid, "") + "\n" + chunk).strip()
+
+    def record(self, block, entry):
         kind, name = block.get("type"), block.get("name")
-        if kind in ("exec_command_end", "patch_apply_end"):
+        uid = block.get("call_id") or block.get("id") or block.get("tool_use_id")
+        if uid is not None and not isinstance(uid, (str, int)):
+            return
+        uid = uid or object()
+        if kind in ("tool_result", "function_call_output", "custom_tool_call_output"):
+            self.finish(uid, block)
+            return
+        if kind in ("patch_apply_end", "exec_command_end"):
+            self.finish(uid, block)
             inp = block
             name = "apply_patch" if kind == "patch_apply_end" else "exec_command"
         elif kind in ("tool_use", "function_call", "custom_tool_call"):
             inp = obj(block.get("arguments", block.get("input")))
         else:
             return
-        base = inp.get("workdir") or inp.get("cwd") or entry.get("cwd") or cwd
-        if not isinstance(base, str) or "\x00" in base:
+        if uid in self.seen:
             return
-        base = os.path.join(cwd, base)
-        key = uid or object()
-        if kind in ("exec_command_end", "patch_apply_end"):
-            self.results[key] = outcome(block)
+        self.seen.add(uid)
+        directory = inp.get("workdir") or inp.get("cwd") or entry.get("cwd") or self.cwd
+        if directory is not None and (not isinstance(directory, str) or "\x00" in directory):
+            return
+        base = os.path.join(self.cwd or "", directory) if directory else self.cwd
         if name == "write_stdin" and str(inp.get("session_id")) in self.sessions:
             self.polls[uid] = self.sessions[str(inp["session_id"])]
-        elif name in ("Bash", "exec_command", "shell", "shell_command"):
-            root = build_project(inp.get("command", inp.get("cmd")), base)
-            if root:
-                self.events[key] = ("build", {root})
-        elif name in ("Edit", "Write", "MultiEdit", "apply_patch"):
-            if kind == "patch_apply_end":
-                paths = obj(inp.get("changes")).keys()
-            elif name == "apply_patch":
-                patch = {"tool_name": name, "tool_input": block.get("input") or inp, "cwd": base}
-                paths = [entry["file_path"] for entry in changes(patch)]
-            else:
-                paths = [inp.get("file_path")]
-            roots = set()
+            return
+        if name == "apply_patch":
+            patch = {"tool_name": name, "tool_input": block.get("input") or inp, "cwd": base}
+            paths = obj(inp.get("changes")) if kind == "patch_apply_end" else [e["file_path"] for e in changes(patch)]
             for path in paths:
-                if isinstance(path, str) and "\x00" not in path and is_source(path):
-                    full = os.path.join(base, path)
-                    if in_scope(full) and (root := project_root(full)):
-                        roots.add(root)
-            if roots:
-                self.events[key] = ("patch" if name == "apply_patch" else "edit", roots)
+                self.uses.append(dict(name="Edit", id=uid, patch=True, input={"file_path":os.path.join(base or "", path)}))
+            return
+        if name in ("Bash", "exec_command", "shell", "shell_command"):
+            name = "Bash"
+            inp = {"command": inp.get("command", inp.get("cmd", "")), "workdir": base}
+        elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and isinstance(inp.get("file_path"), str):
+            inp = {"file_path": os.path.join(base or "", inp["file_path"])}
+        self.uses.append(dict(name=name, id=uid, input=inp))
 
-
-def pending(lines, cwd):
-    # 保留调用顺序而非结果到达顺序。晚返回的早期构建不能证明后续改动有效。
-    turn = BuildEvidence()
-    for line in lines:
-        entry = obj(line)
-        payload = obj(entry.get("payload"))
-        event = payload.get("type")
-        if entry.get("type") in ("session_meta", "turn_context") and isinstance(payload.get("cwd"), str):
-            cwd = payload["cwd"]
-        content = obj(entry.get("message")).get("content")
-        blocks = content if isinstance(content, list) else []
-        if (event in ("task_started", "user_message") or (event == "message" and payload.get("role") == "user")
-                or is_real_user(entry)):
-            turn = BuildEvidence()
-        if entry.get("type") in ("event_msg", "response_item"):
-            blocks = [payload]
-        for block in blocks:
-            if not isinstance(block, dict):
-                continue
-            kind = block.get("type")
-            uid = block.get("call_id") or block.get("id") or block.get("tool_use_id")
-            if uid is not None and not isinstance(uid, (str, int)):
-                continue
-            if kind in ("tool_result", "function_call_output", "custom_tool_call_output"):
-                ref = turn.polls.get(uid, uid)
-                if ref not in turn.events:
+    def pending(self):
+        required = {}
+        for use in self.uses:
+            params = use["input"]
+            ok = self.status.get(use["id"])
+            if use["name"] == "Bash":
+                root = build_project(params.get("command"), params.get("workdir") or os.getcwd(),
+                                     self.results.get(use["id"], ""))
+                if root in required:
+                    required[root] = ok is not True
+            elif use["name"] in ("Edit", "Write", "MultiEdit") and ok is not False:
+                path = params.get("file_path")
+                if use.get("patch") and ok is not True:
                     continue
-                running = running_session(block.get("output", ""))
-                if running:
-                    turn.sessions[running] = ref
-                elif ref not in turn.results or turn.results[ref] is None:
-                    turn.results[ref] = outcome(block)
-                continue
-            turn.record(block, entry, cwd, uid)
-    required = {}
-    for uid, (operation, roots) in turn.events.items():
-        for root in roots:
-            if ((operation == "edit" and turn.results.get(uid) is not False)
-                    or (operation == "patch" and turn.results.get(uid) is True)):
-                required[root] = True
-            elif operation == "build" and root in required:
-                required[root] = turn.results.get(uid) is not True
-    return any(required.values())
+                if isinstance(path, str) and "\x00" not in path and is_source(path) and in_scope(path):
+                    root = project_root(path)
+                    if root:
+                        required[root] = True
+        return any(required.values())
 
 
-def main():
-    if not enabled("stop_gate"):
-        return
-    data = obj(sys.stdin.read())
-    if data.get("stop_hook_active") or not isinstance(data.get("transcript_path"), str):
-        return
-    try:
-        with open(data["transcript_path"], encoding="utf-8", errors="replace") as transcript:
-            cwd = data.get("cwd")
-            if not pending(transcript, cwd if isinstance(cwd, str) and cwd else os.getcwd()):
-                return
-    except (OSError, ValueError):
-        return
+def read_turn(path, cwd):
+    """读取一次记录。系统提示和工具结果均不能重置用户轮次。"""
+    current = Turn(cwd)
+    with open(path, encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            entry = obj(line)
+            kind, item = entry.get("type"), obj(entry.get("payload"))
+            event = item.get("type")
+            if kind in ("session_meta","turn_context") and isinstance(item.get("cwd"),str):
+                current.cwd = item["cwd"]
+            if event in ("task_started","user_message") or is_real_user(entry):
+                current = Turn(current.cwd)
+                current.prompt = text_of(obj(entry.get("message")).get("content")) or str(item.get("message", ""))
+            if event == "message":
+                text = "\n".join(str(b.get("text","")) for b in item.get("content") or [] if isinstance(b,dict))
+                if item.get("role") == "user" and not text.startswith(SYNTHETIC):
+                    current = Turn(current.cwd)
+                    current.prompt = text
+                elif item.get("role") == "assistant" and item.get("phase") != "commentary":
+                    current.final = text
+            content = obj(entry.get("message")).get("content")
+            if kind == "assistant":
+                current.final = text_of(content).strip() or current.final
+            blocks = [item] if kind in ("event_msg","response_item") else content
+            for block in blocks if isinstance(blocks,list) else []:
+                if isinstance(block,dict):
+                    current.record(block,entry)
+    return current
+
+def compile_problem(turn):
+    if not enabled("stop_gate") or not turn.pending():
+        return ""
     log_violation("stop_gate", "java-09-checklist", "Java 或 Mapper XML 修改后缺少成功构建结果")
-    if not trial("java-09-checklist"):
-        reason = ("本轮修改了 Java 或 Mapper XML，缺少同一工程最后一次修改后的成功构建结果。"
-                  "请在相应工程单独运行 mvn compile 或 gradle build 并检查退出码，失败时修复或如实说明阻塞。")
-        print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
+    if trial("java-09-checklist"):
+        return ""
+    return ("本轮修改了 Java 或 Mapper XML，缺少同一工程最后一次修改后的成功构建结果。"
+            "请核对相应模块的编译和退出码，失败时修复或如实说明阻塞。")
 
 
 if __name__ == "__main__":
-    main()
+    data = obj(sys.stdin.read())
+    if not data.get("stop_hook_active") and isinstance(data.get("transcript_path"), str):
+        try:
+            reason = compile_problem(read_turn(data["transcript_path"], data.get("cwd")))
+        except (OSError, ValueError):
+            reason = ""
+        if reason:
+            print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))

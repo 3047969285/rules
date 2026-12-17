@@ -16,7 +16,7 @@
       { "matcher": "Edit|Write|MultiEdit|apply_patch", "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/java_guard.py\"" }] }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/stop_gate.py\"" }, { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/evidence_gate.py\"", "timeout": 120 }] }
+      { "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/evidence_gate.py\" --all", "timeout": 120 }] }
     ]
   }
 }

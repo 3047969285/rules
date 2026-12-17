@@ -26,11 +26,11 @@ def managed(text):
 
 
 def required_java():
-    """Java 模板列出的必需分册必须齐全，另行登记的分册不占固定编号。"""
-    text = (HERE/"java.md").read_text()
-    names = {"rs-java-" + key for key in re.findall(r"\b(\d{2}-[a-z][a-z0-9-]*)\b", text)}
-    if "rs-java-12-pipeline" not in names:
-        raise ValueError("缺少 Java 流程入口")
+    """按已复核发行基线保护原有十二分册。扩展分册独立增减。"""
+    baseline = json.loads((HERE/"rules-baseline.json").read_text())
+    names = {key for key in baseline if re.fullmatch(r"rs-java-(?:0[1-9]|1[0-2])-[a-z0-9-]+", key)}
+    if len(names) != 12 or "rs-java-12-pipeline" not in names or len({key[:10] for key in names}) != 12:
+        raise ValueError("Java 发行基线不完整")
     return names
 
 

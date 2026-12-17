@@ -97,9 +97,11 @@ def agents_block(rules):
     return "\n".join(parts)
 
 
-def render_cursor(rules):
+def render_cursor(rules, *, user_rules=False):
     files = {}
     for r in rules:
+        if user_rules and r.always:
+            continue
         front = f"globs: {','.join(r.globs)}" if r.kind == "scoped" else f"description: {desc(r, limit=300)}"
         front += f"\nalwaysApply: {'true' if r.always else 'false'}"
         files[f"rules/{sid(r)}.mdc"] = doc(front, r.body)

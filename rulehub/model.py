@@ -101,20 +101,7 @@ def load_rules(src):
                 issues.append(("error", rel, "正文为空"))
                 continue
             rules.append(Rule(rid, rel, meta["description"], meta.get("when", ""), flag == "true", globs, body))
-    manifest = manifest_path(src)
-    if os.path.isfile(os.path.join(src, manifest)):
-        try:
-            with open(os.path.join(src, manifest), encoding="utf-8") as file:
-                data = json.load(file)
-                names = data["alwaysApply"]
-            custom = data.get("extensions", [])
-            if not isinstance(custom, list) or not all(isinstance(n, str) and n in seen for n in custom) or len(custom) != len(set(custom)):
-                issues.append(("error", manifest, "扩展规则清单含缺失或重复分册"))
-            actual = sorted(r.id + ".mdc" for r in rules if r.always)
-            if not isinstance(names, list) or sorted(names) != actual:
-                issues.append(("error", manifest, "alwaysApply 清单与规则源不一致，请核对常驻规则"))
-        except (KeyError, ValueError, TypeError):
-            issues.append(("error", manifest, "无法读取 alwaysApply 清单"))
+    issues += manifest_issues(src, rules, seen)
     from .targets import sid
     unique = set()
     for rule in rules:
@@ -123,6 +110,38 @@ def load_rules(src):
         unique.add(sid(rule))
     issues += dangling_refs(rules)
     return rules, issues
+
+
+def manifest_issues(src, rules, seen):
+    issues = []
+    manifest = manifest_path(src)
+    if os.path.isfile(os.path.join(src, manifest)):
+        try:
+            with open(os.path.join(src, manifest), encoding="utf-8") as file:
+                data = json.load(file)
+                if not isinstance(data, dict):
+                    raise ValueError("清单必须是对象")
+                names = data["alwaysApply"]
+            java = data.get("java", {})
+            if not isinstance(java, dict):
+                raise ValueError("Java 分册清单必须是对象")
+            if "byIntent" in java or "delivery" in java:
+                expected = sorted(k + ".mdc" for k in seen if re.match(r"^java-(?:0[1-9]|1[0-2])-", k))
+                items = java["required"] + java["delivery"] + java["byIntent"]
+                if (java["required"] != ["java-12-pipeline.mdc"] or java["delivery"] != ["java-09-checklist.mdc"]
+                        or sorted(items) != expected):
+                    difference = sorted(set(items) ^ set(expected))
+                    detail = "，请核对 " + "、".join(difference) if difference else "，请核对重复项和分组"
+                    issues.append(("error", manifest, "Java 分册与 V4 路由清单不一致" + detail))
+            custom = data.get("extensions", [])
+            if not isinstance(custom, list) or not all(isinstance(n, str) and n in seen for n in custom) or len(custom) != len(set(custom)):
+                issues.append(("error", manifest, "扩展规则清单含缺失或重复分册"))
+            actual = sorted(r.id + ".mdc" for r in rules if r.always)
+            if not isinstance(names, list) or sorted(names) != actual:
+                issues.append(("error", manifest, "alwaysApply 清单与规则源不一致，请核对常驻规则"))
+        except (KeyError, ValueError, TypeError):
+            issues.append(("error", manifest, "无法读取 alwaysApply 清单"))
+    return issues
 
 
 def dangling_refs(rules):

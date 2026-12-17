@@ -1,0 +1,205 @@
+"""运行发行入口，覆盖高风险误放行和正常补测误拦截。"""
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+import test_rulehub as cli
+from test_pipeline import PipelineBase
+from test_rulehub import U, USE, RES, SAY
+from rulehub import task, verification, package, config, model
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Commands(PipelineBase):
+    def test_gradle_options_do_not_prove_compilation(self):
+        gradle = Path(self.tmp.name)/"gradle"
+        cli.write(str(gradle/"build.gradle"), "")
+        for cmd in ("gradle check -x :test -x :compileJava", "./gradlew check --exclude-task=:compileJava",
+                    "gradle -x test help", "gradle check -x compileJava", "gradle --dry-run build",
+                    "gradle tasks --group build", "mvn compile", "gradle check -x :test"):
+            self.assertIsNone(verification.build_project(cmd, str(gradle)), cmd)
+        self.assertIsNone(verification.build_project("gradle check", str(gradle), "> Task :compileJava SKIPPED"))
+        build = verification.build_project("gradle check", str(gradle), "> Task :compileJava UP-TO-DATE")
+        self.assertEqual(build, str(gradle.resolve()))
+        for cmd in ("gradle classes", "./gradlew build", "gradle compileJava"):
+            self.assertEqual(verification.build_project(cmd, str(gradle)), str(gradle.resolve()))
+        for cmd in ("mvn -P test help:active-profiles", "mvn -DskipTests -pl :other package", "mvn check"):
+            self.assertIsNone(verification.build_project(cmd, self.proj), cmd)
+
+    def test_single_registered_stop_keeps_both_checks(self):
+        items = json.loads((ROOT/"hooks/hooks.json").read_text())["hooks"]["Stop"]
+        commands = [h["command"] for g in items for h in g["hooks"]]
+        self.assertEqual(len(commands),1)
+        command = shlex.split(commands[0].replace("$"+"{CLAUDE_PLUGIN_ROOT}", str(ROOT)))
+        transcript = Path(self.tmp.name)/"turn.jsonl"
+        payload = json.dumps(dict(hook_event_name="Stop", transcript_path=str(transcript), cwd=self.proj))
+
+        def stop(cmd, out, msg, disabled=""):
+            if disabled:
+                cli.write(os.environ["RULEHUB_CONFIG"],json.dumps({"hooks":{disabled:False}}))
+            events = [U("修改"), USE("a","Edit",file_path=self.src()), RES("a"),
+                      USE("b","Bash",command=cmd), RES("b",out), SAY(msg)]
+            events[4]["message"]["content"][0]["is_error"] = False
+            transcript.write_text("\n".join(json.dumps(e) for e in events))
+            return subprocess.run(command,input=payload,text=True,capture_output=True,check=True).stdout
+
+        config_path = str(Path(self.tmp.name)/"cfg.json")
+        with patch.dict(os.environ, RULEHUB_CONFIG=config_path):
+            green = 'rulehub task green --cmd "./mvnw test"'
+            self.assertIn("缺少同一工程",stop("ls","ok","已完成"))
+            self.assertIn("全套测试",stop("mvn compile","ok","测试通过"))
+            self.assertEqual("",stop(green,"已记录绿（退出码 0），通过 2 项","2 项测试通过"))
+            self.assertIn("数量",stop(green,"已记录绿（退出码 0），通过 2 项","3 项测试通过"))
+            self.assertIn("缺少同一工程",stop("ls","ok","已完成","evidence_gate"))
+            self.assertIn("全套测试",stop("ls","ok","测试通过","stop_gate"))
+
+    def test_brief_review_and_scope_upgrade(self):
+        def run(*args):
+            return cli.run("task", *args, "--project", self.proj)[0]
+        flags = ("--name", "format", "--reason", "单模块格式化，边界值和空值按原约定", "--brief")
+        self.assertNotEqual(run("new", "--level", "标准", *flags), 0)
+        self.assertEqual(run("new", "--level", "小", *flags), 0)
+        path = Path(task.active_task(self.proj))
+        self.assertFalse(list(path.glob("*.md")))
+        self.assertIsNone(task.gate_decision(self.src(), "s"))
+        self.assertEqual(task.gate_decision(self.src(), "s", standard=True)[0], "deny")
+        review = ("review", "final", "--local-verdict", "pass", "--note", "已核对输入输出与失败路径", "--advance")
+        self.assertNotEqual(run(*review), 0)
+        self.assertEqual(run("green", "--cmd", "./mvnw test -Dtest=FormatTest"), 0)
+        self.assertNotEqual(run("review", "final", "--allow-external", "--advance"), 0)
+        cli.write(self.src(), "class Format {}")
+        self.assertNotEqual(run(*review), 0)
+        self.assertEqual(run("green", "--cmd", "./mvnw test"), 0)
+        self.assertEqual(run(*review), 0)
+        self.assertIsNone(task.active_task(self.proj))
+        self.assertEqual(run("new", "--level", "小", *flags), 0)
+        self.assertEqual(run("escalate", "--reason", "涉及事务"), 0)
+        upgraded = Path(task.active_task(self.proj))
+        self.assertTrue((upgraded/"api.md").is_file())
+        self.assertEqual(task.gate_decision(self.src(),"s")[0], "deny")
+
+
+class Delivery(cli.HookRunner, unittest.TestCase):
+    setUp = cli.EvidenceGateTests.setUp
+    gate = cli.EvidenceGateTests.gate
+
+    def test_later_attempts_and_partial_results(self):
+        start = [U("测试"), USE("a", "Bash", command="pytest", workdir=self.proj), RES("a", "3 passed")]
+        def retry(cmd, output, claim="全套测试 3 项通过"):
+            seen = start + [USE("b", "Bash", command=cmd, workdir=self.proj)]
+            return self.gate(seen + ([RES("b", output)] if output is not None else []) + [SAY(claim)])
+        self.assertIsNone(retry("pytest -k one", "1 passed, 2 deselected"))
+        self.assertIsNone(retry("pytest -k one", "1 passed", "定向测试 1 项通过"))
+        for cmd in ("pytest && echo OK", "pytest || true", "echo go; pytest", "pytest | tee log",
+                    "python3 -m pytest > report", "pytest -k one"):
+            for out in ("1 failed", None):
+                self.assertIsNotNone(retry(cmd, out), cmd)
+        self.assertIsNone(retry("echo 'pytest && false'", "pytest && false"))
+
+    def test_no_test_script_keeps_manual_verification_separate(self):
+        app = Path(self.tmp.name)/"frontend"
+        cli.write(str(app/"package.json"), '{"scripts":{"build":"example"}}')
+        calls = [U("改"), USE("a","Edit",file_path=str(app/"panel.js")),RES("a"),
+                 USE("b","Bash",command="npm run build",workdir=str(app)),RES("b","ok")]
+        note = SAY("已完成，只构建和实测页面，没有自动化测试。")
+        self.assertIsNone(self.gate(calls+[note]))
+        self.assertIsNotNone(self.gate(calls+[SAY("全套测试通过")]))
+        cli.write(str(app/"package.json"), '{"scripts":{"test":"vitest"}}')
+        self.assertIsNotNone(self.gate(calls+[note]))
+
+    def test_game_and_non_requests(self):
+        for msg in ("继续做游戏，主角手感太差","帮我写一段游戏提示词","游戏画面太丑"):
+            self.assertIn("rs-game-design",self.call("rule_router.py",{"prompt":msg}))
+        for msg in ("排查骚扰拦截逻辑","解释示例 “帮我修改 Java 接口”","解释 Java 实现，不改代码",
+                    "只修游戏打包崩溃","继续"):
+            text = self.call("rule_router.py",{"prompt":msg})
+            for role in ("girlfriend-pro","backend-flow","rs-game-design"):
+                self.assertNotIn(role,text,msg)
+
+
+class Distribution(cli.Base):
+    def test_cursor_independent_or_user_mode_and_back(self):
+        project = str(Path(self.tmp.name)/"project")
+        args = ("--source",self.src,"--home",self.home,"--project",project,"--target","cursor")
+        always = Path(project)/".cursor/rules/rs-core-always.mdc"
+        self.assertEqual(cli.run(*args,"sync")[0],0)
+        self.assertTrue(always.is_file())
+        self.assertEqual(cli.run(*args,"--cursor-user-rules","sync")[0],0)
+        self.assertFalse(always.exists())
+        self.assertEqual(cli.run(*args,"sync")[0],0)
+        self.assertTrue(always.is_file())
+
+    def test_one_copy_per_combined_cursor_install(self):
+        rules, issues = model.load_rules(ROOT/"rules-source")
+        self.assertFalse(issues)
+        files = package.build_files(rules,config.reviewers())
+        for platform in package.PLATFORMS:
+            data = [v for k,v in files.items() if k.startswith(platform+"/cursor/")]
+            for rule in rules:
+                self.assertEqual(sum(rule.body.strip() in body for body in data),1,rule.id)
+        self.assertTrue(all(r.kind == "ondemand" for r in rules if r.id.startswith("java-")))
+
+    def test_manifest_rejects_invalid_java_catalogue(self):
+        source = Path(self.tmp.name)/"release"
+        shutil.copytree(ROOT/"rules-source",source)
+        path = next(source.rglob("rule-manifest.json"))
+        data = json.loads(path.read_text())
+        data["java"]["byIntent"].pop()
+        path.write_text(json.dumps(data))
+        self.assertTrue(any("V4" in reason for _,_,reason in model.load_rules(source)[1]))
+        path.write_text("[]")
+        self.assertTrue(any(kind == "error" for kind,_,_ in model.load_rules(source)[1]))
+
+    def test_hook_skips_unchanged_but_detects_user_edits(self):
+        args = ("--source",self.src,"--home",self.home,"sync","--hook","--quiet")
+        self.assertEqual(cli.run(*args)[0],0)
+        self.assertEqual(cli.run(*args)[0],0)
+        with patch("rulehub.cli.plan",side_effect=AssertionError("重复生成")):
+            self.assertEqual(cli.run(*args)[0],0)
+        file = Path(self.home)/".codex"/"skills"/"rs-on-demand"/"SKILL.md"
+        file.write_text(file.read_text()+"manual")
+        self.assertIn("手动修改",cli.run(*args)[1])
+        self.assertTrue(file.read_text().endswith("manual"))
+
+    def test_only_final_audit_can_say_pass(self):
+        self.assertEqual(self.sync()[0],0)
+        with patch("rulehub.audit.report", return_value=["审计异常"]):
+            rc, out, _ = cli.run("--source",self.src,"--home",self.home,"audit")
+        self.assertNotEqual(rc,0)
+        self.assertNotIn("通过",out.splitlines())
+
+    @unittest.skipUnless(sys.platform == "darwin" and (ROOT/"codex-profile").is_dir(), "需要 Mac V4")
+    def test_release_verifier_on_isolated_profile(self):
+        driver = ROOT/"codex-profile"
+        rc,_,_ = cli.run("--source",str(ROOT/"rules-source"),"--home",self.home,"sync")
+        self.assertEqual(rc,0)
+        home = Path(self.home)/".codex"
+        result = subprocess.run(["/usr/bin/python3","-B",str(driver/"verify.py")],
+                                env=dict(os.environ,CODEX_HOME=str(home)),capture_output=True,timeout=25)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertFalse((home/"AGENTS.override.md").exists())
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("codex"), "需要 Mac Codex CLI")
+    def test_actual_upgrade_script_accepts_previous_valid_entry(self):
+        driver = ROOT/"codex-profile"
+        rc,_,_ = cli.run("--source",str(ROOT/"rules-source"),"--home",self.home,"sync")
+        self.assertEqual(rc,0)
+        home = Path(self.home)/".codex"
+        # 先部署有效入口，再更新受管区之外的用户偏好，触发真实的升级差异。
+        env = dict(os.environ,CODEX_HOME=str(home),PATH=os.environ["PATH"])
+        for name in ("启用Codex分层规则","升级到V4","检查Codex规则","恢复原始规则"):
+            if name == "升级到V4":
+                base = home/"AGENTS.md"
+                base.write_text(base.read_text()+"\nSENTINEL_USER_CONTENT\n")
+            result = subprocess.run([str(driver/(name+".command"))],env=env,capture_output=True,timeout=150)
+            self.assertEqual(result.returncode,0,result.stderr[-800:])
+            if name == "检查Codex规则":
+                self.assertIn("SENTINEL_USER_CONTENT",(home/"AGENTS.override.md").read_text())
+        self.assertFalse((home/"AGENTS.override.md").exists())

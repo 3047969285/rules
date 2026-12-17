@@ -1,4 +1,5 @@
 import tempfile,subprocess,os,hashlib,sys
+from profile import build, required_java
 from pathlib import Path
 here=Path(__file__).resolve().parent
 root=Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex').expanduser().absolute()
@@ -20,7 +21,10 @@ with tempfile.TemporaryDirectory() as tmp:
     header,body=out.read_bytes().split(b'\n',1)
     assert header==f"<!-- codex-profile-v4 {hashlib.sha256(body).hexdigest()} {hashlib.sha256(base.read_bytes()).hexdigest()} -->".encode()
     assert b'<!-- rulehub:begin -->' not in body
-    assert '## 工作约定' in body.decode() and '## Java 变更' in body.decode()
+    assert out.read_bytes() == build(base.read_bytes())
+    assert all(term in body.decode() for term in ("java-12-pipeline", "09-checklist", "最多 60 行"))
+    for name in required_java():
+        assert (root/"skills"/name/"SKILL.md").read_bytes().strip(), name
     call(False); call(False)
     assert not (d/'hooks.json').exists() and not any(d.glob('local-codex-router-*.py'))
     assert not out.exists() and len(list(d.glob('ruleprofile-backup-*/AGENTS.override.md')))==1

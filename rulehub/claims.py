@@ -3,7 +3,7 @@ import re
 from typing import NamedTuple
 
 from .results import passed_count
-from .verification import inspect_run, matches_project
+from .verification import matches_project, test_attempts
 
 AFFIRMED = re.compile(
     r"测试(?:已|全部|全部已|均已|都|均|全数|全量)?通过|全部通过|全过|"
@@ -70,18 +70,21 @@ def verify_suites(uses, succeeded, results, relevant, report):
         if call.get("name") != "Bash":
             continue
         params = call.get("input") or {}
-        run = inspect_run(params.get("command", ""), params.get("workdir"))
-        if not run:
-            continue
-        project = run.project or default
-        if relevant and (project not in relevant or i <= relevant[project]):
-            continue
-        uid = call.get("id")
-        passed = 0
-        selected = report.targeted and run.scope == "targeted"
-        if (run.scope == "full" or selected) and uid in succeeded and matches_project(project, run.name):
-            passed = passed_count(run.output_format, results.get(uid, ""), selected=selected)
-        latest[project, run.name] = passed
+        for run in test_attempts(params.get("command", ""), params.get("workdir")):
+            project = run.project or default
+            if relevant and (project not in relevant or i <= relevant[project]):
+                continue
+            uid = call.get("id")
+            passed = 0
+            selected = run.scope == "targeted"
+            if run.scope != "blocked" and uid in succeeded and matches_project(project, run.name):
+                passed = passed_count(run.output_format, results.get(uid, ""), selected=selected)
+            key = project, run.name
+            if passed and selected and not report.targeted:
+                # 同版补测成功只保留已验证全套记录，不累加数量，不恢复失败或过期记录。
+                latest.setdefault(key, 0)
+            else:
+                latest[key] = passed
     missing = relevant.keys() - {root for root, _ in latest}
     if not latest or missing or not all(latest.values()):
         if report.targeted:

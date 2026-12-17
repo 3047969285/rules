@@ -22,7 +22,7 @@ alwaysApply: false
 | 架构取舍、复用边界或设计模式 | 00-architect-stance。简单实现和调参无需选模式 |
 | 技术说明、调用链、接口设计 | solution-explanation-detail。文档、来源和证据审计查 reasoning-integrity |
 | 游戏创作、续做或体验评审 | game-design。结合上下文理解“继续”，纯技术修复不扩展创作 |
-| Java、Spring、MyBatis 实际变更 | 先读 java-12-pipeline，按任务和组件读取相应分册。只读分析不建任务 |
+| Java、Spring、MyBatis 实际变更 | 先读 java-12-pipeline。按分册的 when 和本次改动选择，交付查 09。清单中的匹配词仅供提示，只读分析不建任务 |
 | 模型选择或风格 | 可选模型时查 cost-effective-models。仅按明确要求查 reply-style-girlfriend-pro 和 01-allow-explicit-intimacy。chinese-only 只作兼容入口 |
 | DOCX、XLS、XLSX 或模板、源文件、结果样例 | 选择对应文档技能，按当前项目和 rule-manifest.json 的 projectRules 完整读取登记要求。必要材料缺失时暂停依赖部分 |
 

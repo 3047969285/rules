@@ -53,6 +53,7 @@ def incomplete(output):
 
 
 PATTERNS = {
+    "rulehub-selected": r"^已记录定向绿（退出码 0），通过 ([1-9]\d*) 项",
     "rulehub": r"^已记录绿（退出码 0），通过 ([1-9]\d*) 项",
     "unittest": r"^\s*Ran ([1-9]\d*) tests?\b[^\n]*\s+OK\s*$",
     "pytest": r"^[=\s]*([1-9]\d*) passed\b",
