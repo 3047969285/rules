@@ -122,6 +122,7 @@
     "backgroundTask": "CodexPersonalRulesAutoSync"
   },
   "extensions": [
+    "game-design",
     "rule-maintenance",
     "windows-automation"
   ]

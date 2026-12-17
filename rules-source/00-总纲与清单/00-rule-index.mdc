@@ -35,6 +35,7 @@ alwaysApply: false
 
 ## 仅在命中任务时加载
 
+- game-design.mdc 在游戏创作、续做或体验评审时读取。只有一句“继续”时结合最近目标判断。仅修技术问题不扩展到设计。
 - 00-force-all-rules.mdc：规则体系维护或需要完整流程审计时参考；不作为每轮常驻入口
 - quality-gate-advisor.mdc：实际写入或交付任务的针对性复核
 - agent-exec-minimal.mdc：用户明确要求直接实现、改工程、写脚本或跑通交付时加载

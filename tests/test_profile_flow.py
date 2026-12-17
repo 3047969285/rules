@@ -50,6 +50,18 @@ class ProfileFlow(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return self.entry.read_text()
 
+    def test_game_continuation_survives_compaction_and_missing_skill_is_detected(self):
+        entry = self.deploy()
+        routes = [line for line in entry.splitlines() if "rs-game-design" in line]
+        self.assertEqual(len(routes), 1)
+        self.assertIn("继续", routes[0])
+        skill = self.entry.parent / "skills/rs-game-design/SKILL.md"
+        self.assertTrue(skill.is_file())
+        skill.unlink()
+        rc, output, error = run(*self.args, "check")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("rs-game-design", output + error)
+
     def test_independent_java_extensions_are_discoverable(self):
         for name in ("java-pagination", "java-13-pagination"):
             self.doc.write_text("# " + name + "\n查询前确认同值的排序约定。\n")

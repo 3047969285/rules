@@ -1,10 +1,12 @@
 import os
+from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from test_rulehub import Base, run, write  # noqa: E402
+from rulehub.model import load_rules  # noqa: E402
 
 
 class PackageTests(Base):
@@ -73,6 +75,27 @@ class PackageTests(Base):
         self.assertEqual(self.package()[0], 0)
         self.assertFalse(os.path.exists(stale))
         self.assertEqual(self.package("--check")[0], 0)
+
+    def test_game_design_is_discoverable_but_not_always_loaded(self):
+        source = Path(__file__).resolve().parents[1] / "rules-source"
+        rules, issues = load_rules(source)
+        self.assertFalse(issues)
+        games = [rule for rule in rules if rule.id == "game-design"]
+        self.assertEqual([rule.kind for rule in games], ["ondemand"])
+        code, _, err = run("--source", str(source), "package", self.out)
+        self.assertEqual(code, 0, err)
+        routes = {
+            "codex": ("AGENTS.rulehub.md", "skills/rs-game-design/SKILL.md"),
+            "Claude": ("rules/rs-craft-excellence.md", "skills/rs-game-design/SKILL.md"),
+            "cursor": ("rulehub/user-rules-paste.txt", "rules/rs-game-design.mdc"),
+        }
+        for platform in ("Mac", "Windows"):
+            for client, (entry, detail) in routes.items():
+                with self.subTest(platform=platform, client=client):
+                    guide = self.read(platform, client, entry)
+                    self.assertIn("rs-game-design", guide)
+                    self.assertNotIn(games[0].body, guide)
+                    self.assertIn(games[0].body, self.read(platform, client, detail))
 
     def test_source_errors_leave_existing_package_untouched(self):
         self.assertEqual(self.package()[0], 0)
