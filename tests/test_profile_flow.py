@@ -69,6 +69,23 @@ class ProfileFlow(unittest.TestCase):
         self.assertIn("其余改动跑已有全套", body)
         self.assertNotIn("非 Java 改动跑已有全套测试", body)
 
+    def test_architecture_choices_are_available_on_demand_across_languages(self):
+        body = self.deploy()
+        self.assertIn("优先组合", body)
+        self.assertNotIn("模板方法", body)
+        project = self.home/"sample"
+        project.mkdir()
+        rc, out, err = run(*self.args, "--target", "cursor", "--project", str(project), "sync")
+        self.assertEqual(rc, 0, out + err)
+        skill = "skills/rs-00-architect-stance/SKILL.md"
+        for path in (self.home/".codex"/skill, self.home/".claude"/skill,
+                     project/".cursor/rules/rs-00-architect-stance.mdc"):
+            text = path.read_text()
+            self.assertIn("设计模式", text.split("---")[1])
+            self.assertNotIn("*.java", text.split("---")[1])
+            self.assertIn("模板方法", text)
+        self.assertFalse((self.home/".claude/rules/rs-00-architect-stance.md").exists())
+
     def test_independent_java_extensions_are_discoverable(self):
         for name in ("java-pagination", "java-13-pagination"):
             self.doc.write_text("# " + name + "\n查询前确认同值的排序约定。\n")

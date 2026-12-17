@@ -1,10 +1,9 @@
 """解析交付声明，按工程和测试工具核对最后一次运行。文本本身永远不提供测试证据。"""
-import os
 import re
 from typing import NamedTuple
 
 from .results import passed_count
-from .verification import matches_project, runner, suite, test_invocation
+from .verification import inspect_run, matches_project
 
 AFFIRMED = re.compile(
     r"测试(?:已|全部|全部已|均已|都|均|全数|全量)?通过|全部通过|全过|"
@@ -71,21 +70,18 @@ def verify_suites(uses, succeeded, results, relevant, report):
         if call.get("name") != "Bash":
             continue
         params = call.get("input") or {}
-        command, cwd = params.get("command", ""), params.get("workdir")
-        name, selectable = test_invocation(command)
-        if not name:
+        run = inspect_run(params.get("command", ""), params.get("workdir"))
+        if not run:
             continue
-        whole, project = suite(command, cwd)
-        if not project:
-            project = os.path.realpath(cwd) if cwd else default
+        project = run.project or default
         if relevant and (project not in relevant or i <= relevant[project]):
             continue
         uid = call.get("id")
         passed = 0
-        selected = report.targeted and selectable
-        if (whole or selected) and uid in succeeded and matches_project(project, name):
-            passed = passed_count(runner(command), results.get(uid, ""), selected=selected)
-        latest[project, name] = passed
+        selected = report.targeted and run.scope == "targeted"
+        if (run.scope == "full" or selected) and uid in succeeded and matches_project(project, run.name):
+            passed = passed_count(run.output_format, results.get(uid, ""), selected=selected)
+        latest[project, run.name] = passed
     missing = relevant.keys() - {root for root, _ in latest}
     if not latest or missing or not all(latest.values()):
         if report.targeted:

@@ -45,7 +45,8 @@ alwaysApply: false
 
 ## 技术方案与证据
 
-- 00-architect-stance.mdc、solution-explanation-detail.mdc：非平凡方案、技术比较、真实调用链或风险审查
+- 跨语言架构取舍、复用边界、设计模式选择或风险审查时读 00-architect-stance.mdc。简单实现和已有参数调值无需选模式。
+- 解释非平凡方案、比较技术或梳理调用链时查 solution-explanation-detail.mdc。
 - reasoning-integrity.mdc：文档、来源或证据审计；不随一般 Java 修改自动加载
 
 ## Java / XML

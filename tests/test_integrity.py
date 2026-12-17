@@ -74,6 +74,57 @@ class EvidenceCases(cli.HookRunner, unittest.TestCase):
                  RES("b", "build completed")]
         self.assertIsNone(self.gate(calls+[SAY("2 项测试全部通过")]))
 
+    def test_listing_or_skipping_cannot_prove_a_run(self):
+        swift = "Executed 2 tests, with 0 failures"
+        for cmd, result in (("swift test --list", swift), ("swift test list", swift),
+                            ("xcodebuild test -enumerate-tests", swift),
+                            ("./gradlew check -xtest", "2 tests completed"),
+                            ("./gradlew test -m", "2 tests completed"),
+                            ("go test -list=. ./...", "ok  example 0.12s"),
+                            ("go test -c ./...", "ok  example 0.12s"),
+                            ("python3 -m npm test", "Tests: 2 passed, 2 total"),
+                            ("python3 script.py -m pytest", "2 passed")):
+            for claim in ("全套测试通过", "定向测试通过"):
+                with self.subTest(cmd=cmd, claim=claim):
+                    self.assertIsNotNone(self.replay(claim, result, cmd=cmd))
+
+    def test_aliases_share_the_same_latest_result(self):
+        for first, last, output in (
+            ("pytest", "python3 -B -m py.test -q", "2 passed"),
+            ("npm run test", "pnpm test", "Tests: 2 passed, 2 total"),
+            ("swift test", "xcodebuild -scheme Demo test", "Executed 2 tests, with 0 failures"),
+            ("mvn test", "./mvnw verify", "Tests run: 2, Failures: 0, Errors: 0, Skipped: 0"),
+        ):
+            with self.subTest(last=last):
+                calls = [U("测试"), USE("a", "Bash", command=first, workdir=self.proj), RES("a", output),
+                         USE("b", "Bash", command=last, workdir=self.proj)]
+                self.assertIsNone(self.gate(calls+[RES("b", output), SAY("2 项测试全部通过")]))
+                self.assertIsNotNone(self.gate(calls+[RES("b", "FAILED"), SAY("2 项测试全部通过")]))
+
+    def test_one_command_supplies_scope_and_count_without_reparsing(self):
+        from rulehub.claims import TestReport, verify_suites
+        call = dict(id="a", name="Bash", input=dict(command="python3 -B -m pytest -q", workdir=self.proj))
+        with patch.object(verification, "parse_command", wraps=verification.parse_command) as parse:
+            error = verify_suites([call], {"a"}, {"a": "2 passed"}, {}, TestReport([2], False))
+            self.assertEqual(error, "")
+            self.assertEqual(parse.call_count, 1)
+
+    def test_task_wrapper_keeps_project_and_uses_its_own_output(self):
+        cli.write(str(Path(self.proj)/"pom.xml"), "<project/>")
+        green = 'rulehub task green --project . --cmd "./mvnw test"'
+        summary = "已记录绿（退出码 0），通过 2 项"
+        self.assertIsNone(self.replay("全套测试 2 项通过", summary, cmd=green))
+        for cmd in (green.replace("green", "red"), green.replace("test", "test -Dtest=One"),
+                    green.replace("project .", "project other"), green.replace("./mvnw test", "pytest"),
+                    "rulehub task green --cmd", "rulehub task green --cmd 'mvn test' --project"):
+            self.assertIsNotNone(self.replay("定向测试通过", summary, cmd=cmd), cmd)
+        console = "Tests run: 2, Failures: 0, Errors: 0, Skipped: 0"
+        self.assertIsNotNone(self.replay("全套测试通过", console, cmd=green))
+        calls = [U("测试"), USE("a", "Bash", command="mvn test", workdir=self.proj), RES("a", console),
+                 USE("b", "Bash", command=green, workdir=self.proj), RES("b", summary)]
+        self.assertIsNone(self.gate(calls + [SAY("2 项测试全部通过")]))
+        self.assertIsNotNone(self.gate(calls + [SAY("4 项测试全部通过")]))
+
     def test_markdown_counts_and_partial_reports(self):
         for claim in ("| 测试 | **通过 27 项** |", "全套测试通过 27 项", "测试结果为 27 项全部通过",
                       "已通过 27 项测试", "测试共 27 项，全部通过", "27/27 tests passed"):

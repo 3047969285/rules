@@ -3,10 +3,9 @@ import os
 import re
 import shlex
 from pathlib import Path
-from .results import fresh_reports, incomplete, totals, passed_count
+from typing import Callable, NamedTuple, Optional
 
-MARKERS = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
-SKIP = re.compile(r"(?i)^(-D(?:skipTests|maven\.test\.skip|skipITs)(?:=true)?|-Dtest=.+|-Dit\.test=.+|--tests(?:=.+)?|-x|--exclude-task(?:=.+)?|-pl|--projects(?:=.+)?|--dry-run|--collect-only|-k|-m|--filter|--fail-never|-fn|-h|--help|--version)$")
+from .results import fresh_reports, incomplete, totals, passed_count
 
 
 def is_source(path):
@@ -22,24 +21,11 @@ def is_test_file(path):
     return "/src/test/resources/" in name and project_root(path) is not None
 
 
-SUITES = {
-    "pom.xml": {"mvn"}, "build.gradle": {"gradle"}, "build.gradle.kts": {"gradle"},
-    "settings.gradle": {"gradle"}, "settings.gradle.kts": {"gradle"},
-    "pyproject.toml": {"pytest", "unittest"}, "pytest.ini": {"pytest", "unittest"},
-    "package.json": {"npm"}, "go.mod": {"go"}, "Cargo.toml": {"cargo"}, "Package.swift": {"swift"},
-    "pubspec.yaml": {"dart", "flutter"},
-}
-
-
-RUNNERS = set().union(*SUITES.values())
-JAVA_GOALS = {"mvn": {"test", "verify", "install", "package"}, "gradle": {"test", "check", "build"}}
-
-
 def matches_project(root, exe):
     if not root:
         return True
     directory = Path(root)
-    declared = {name for marker, runners in SUITES.items() if (directory/marker).is_file() for name in runners}
+    declared = {name for marker, tools in PROJECT_FILES.items() if (directory/marker).is_file() for name in tools}
     if (directory/"tests").is_dir() and any((directory/"tests").glob("*.py")):
         declared.update(("pytest", "unittest"))
     return not declared or exe in declared
@@ -57,7 +43,7 @@ def project_root(path, *, tests=False):
         if tests and not candidate and any(os.path.isdir(os.path.join(directory, name))
                                            for name in ("tests", "test", "__tests__")):
             candidate = directory
-        if tests and not candidate and any((Path(directory)/marker).is_file() for marker in SUITES):
+        if tests and not candidate and any((Path(directory)/marker).is_file() for marker in PROJECT_FILES):
             candidate = directory
         if os.path.exists(os.path.join(directory, ".git")) or directory == os.path.realpath(os.path.expanduser("~")):
             break
@@ -113,104 +99,176 @@ def java_target(exe, args, cwd, goals):
     return run, cwd
 
 
-def java_suite(exe, args, cwd):
-    goals = JAVA_GOALS["mvn" if exe.startswith("mvn") else "gradle"]
-    run, cwd = java_target(exe, args, cwd, goals)
-    filters = ("-DexcludedGroups=", "-Dtest=", "-Dit.test=", "-DtestFailureIgnore=",
-               "-Dmaven.test.failure.ignore=", "-DskipITs=", "-Dsurefire.includes=", "-Dsurefire.excludes=", "-Dfailsafe.includes=",
-               "-Dfailsafe.excludes=", "-pl", "-rf", "--test-dry-run", "-x", "--tests=", "--resume-from=", "-rf=", "-Dgroups=")
-    full = run and not any(a in ("-N","--non-recursive","--resume-from","-rf","-Dskip") or
-                           a.startswith(filters) for a in args) and not any(SKIP.match(a) or a.startswith(("-DskipTests=", "-Dmaven.test.skip="))
-                           and not a.endswith("=false") for a in args)
-    return full, cwd if run else None
-
-
-def runner(command):
-    exe, args, _ = parse_command(command, None)
-    if re.fullmatch(r"python[0-9.]*", exe) and "-m" in args:
-        pos = args.index("-m")+1
-        exe = args[pos] if pos < len(args) else ""
-    return {"mvnw": "mvn", "gradlew": "gradle", "py.test": "pytest", "pnpm": "npm",
-            "yarn": "npm", "xcodebuild": "swift"}.get(exe, exe)
-
-
-def test_invocation(command):
-    """返回工具和定向执行资格。未执行、只列举或忽略失败的命令不能成为新证据。"""
-    exe, args, _ = parse_command(command, None)
-    if exe == "rulehub" and args[:2] in (["task", "green"], ["task", "red"]) and "--cmd" in args:
-        pos = args.index("--cmd")+1
-        return (runner(args[pos]) if pos < len(args) else ""), False
-    name = runner(command)
-    if name not in RUNNERS:
-        return "", False
-    if name in ("dart", "flutter", "go", "cargo", "swift", "npm") and "test" not in args:
-        return "", False
-    if name == "npm" and args[:1] != ["test"] and args[:2] not in (["run", "test"], ["run-script", "test"]):
-        return name, False
-    if name in ("dart", "flutter", "go", "cargo") and args[:1] != ["test"]:
-        return name, False
-    if name in ("mvn", "gradle") and not any(a in JAVA_GOALS[name] for a in args):
-        return "", False
-    blocked = {"--collect-only", "--co", "-h", "--help", "--version", "--dry-run", "--test-dry-run",
-               "--list", "--list-tests", "--listTests", "--fail-never", "-fn", "--no-run"}
+def java_scope(exe, args, cwd):
+    goals = {"test", "verify", "install", "package"} if exe.startswith("mvn") else {"test", "check", "build"}
+    if not goals.intersection(args):
+        return None
+    run, target = java_target(exe, args, cwd, goals)
+    if not run:
+        return "blocked", cwd
     suppress = ("-Dskip", "-Dmaven.test.skip", "-DtestFailureIgnore", "-Dmaven.test.failure.ignore")
-    if name in ("mvn", "gradle"):
-        blocked.update(("-x", "--exclude-task"))
-    selected = not any(a.split("=")[0] in blocked or a.startswith(suppress) and not a.endswith("=false")
-                       for a in args)
-    return name, selected
+    for arg in args:
+        if arg.startswith(suppress) and not arg.endswith("=false"):
+            return "blocked", target
+        if arg.startswith(("-x", "--exclude-task")) or arg in ("-m", "-fn", "--fail-never"):
+            return "blocked", target
+    filters = ("-DexcludedGroups=", "-Dtest=", "-Dit.test=", "-Dgroups=", "-Dsurefire.includes=",
+               "-Dsurefire.excludes=", "-Dfailsafe.includes=", "-Dfailsafe.excludes=", "-pl", "-rf",
+               "--tests", "--resume-from", "--projects", "-DskipITs=")
+    limited = any(a in ("-N", "--non-recursive") or a.startswith(filters) for a in args)
+    return ("targeted" if limited else "full"), target
+
+
+def python_scope(exe, args, cwd):
+    if exe == "unittest":
+        rest = iter(args[1:])
+        full = (not args or args[0] == "discover") and all(
+            a in ("-v", "-q", "-b", "--verbose", "--quiet", "--buffer", "--failfast", "-f") or
+            (a in ("-s", "--start-directory", "-t", "--top-level-directory") and
+             next(rest, "") in (".", "tests", "test", "tests/", "test/")) for a in rest)
+    else:
+        full = all(a in (".", "tests", "tests/", "test", "test/", "-s", "-x",
+                         "--disable-warnings", "--strict-markers", "--doctest-modules")
+                   or re.fullmatch(r"-[qvs]+|--(?:tb|color|capture|durations)=.+", a) for a in args)
+    return ("full" if full else "targeted"), cwd
+
+
+def package_scope(exe, args, cwd):
+    """只接受 test 脚本，构建或安装命令不覆盖先前的测试记录。"""
+    if args[:1] in (["run"], ["run-script"]):
+        args = args[1:]
+    if args[:1] != ["test"]:
+        return None
+    return ("full" if len(args) == 1 else "targeted"), cwd
+
+
+def test_subcommand(exe, args, cwd):
+    if args[:1] != ["test"]:
+        return None
+    options = args[1:]
+    if exe in ("dart", "flutter"):
+        full = options in ([], ["-r", "expanded"], ["--reporter", "expanded"])
+    elif exe == "go":
+        if any(a.partition("=")[0] in ("-list", "-test.list", "-n", "-c") for a in options):
+            return "blocked", cwd
+        full = "./..." in options and all(
+            a in ("./...", "-v", "-race", "-cover", "-count=1", "-shuffle=on") or
+            a.startswith(("-coverprofile=", "-timeout=", "-covermode=")) for a in options)
+    elif exe == "cargo":
+        full = all(a in ("--all", "--workspace", "--all-targets", "--all-features", "--release", "--locked",
+                         "--offline", "--quiet", "-q", "--verbose", "-v", "--no-fail-fast") for a in options)
+    else:
+        return None
+    return ("full" if full else "targeted"), cwd
+
+
+def swift_scope(exe, args, cwd):
+    if "test" not in args or (exe == "swift" and args[0] != "test"):
+        return None
+    if args[:2] == ["test", "list"] or "-enumerate-tests" in args:
+        return "blocked", cwd
+    filters = ("-run=", "-test.run=", "--filter=", "--skip", "-only-testing", "-skip-testing")
+    limited = any(a.startswith(filters) or a.endswith((".js", ".ts", ".go", ".swift")) or
+                  a in ("-run", "-t", "--test", "--", "--filter") for a in args)
+    return ("targeted" if limited else "full"), cwd
+
+
+class Runner(NamedTuple):
+    markers: tuple
+    aliases: tuple
+    scope: Callable
+
+
+PYTHON_FILES = ("pyproject.toml", "pytest.ini")
+RUNNERS = {
+    "mvn": Runner(("pom.xml",), ("mvnw",), java_scope),
+    "gradle": Runner(("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"),
+                     ("gradlew",), java_scope),
+    "pytest": Runner(PYTHON_FILES, ("py.test",), python_scope),
+    "unittest": Runner(PYTHON_FILES, (), python_scope),
+    "npm": Runner(("package.json",), ("pnpm", "yarn"), package_scope),
+    "go": Runner(("go.mod",), (), test_subcommand),
+    "cargo": Runner(("Cargo.toml",), (), test_subcommand),
+    "dart": Runner(("pubspec.yaml",), (), test_subcommand),
+    "flutter": Runner(("pubspec.yaml",), (), test_subcommand),
+    "swift": Runner(("Package.swift",), ("xcodebuild",), swift_scope),
+}
+ALIASES = {alias: name for name, tool in RUNNERS.items() for alias in tool.aliases}
+MARKERS = tuple(m for tool in RUNNERS.values() if tool.scope is java_scope for m in tool.markers)
+PROJECT_FILES = {}
+for name, tool in RUNNERS.items():
+    for marker in tool.markers:
+        PROJECT_FILES.setdefault(marker, set()).add(name)
+NO_RUN = {"--collect-only", "--co", "-h", "--help", "--version", "--dry-run", "--test-dry-run",
+          "--list", "--list-tests", "--listTests", "--no-run"}
+FILTER_ENV = re.compile(r"(?:^|\s)(?:PYTEST_ADDOPTS|MAVEN_ARGS|GRADLE_OPTS|GOFLAGS)=")
+
+
+class TestRun(NamedTuple):
+    name: str
+    project: Optional[str]
+    scope: str
+    output_format: str
+
+
+def task_run(args, cwd, filtered):
+    """任务包装命令使用内层 Java 工程去重，只认外层绿阶段的成功汇总。"""
+    if args[:2] not in (["task", "green"], ["task", "red"]) or "--cmd" not in args:
+        return None
+    if "--project" in args:
+        pos = args.index("--project")+1
+        if pos >= len(args):
+            return None
+        cwd = os.path.join(cwd or ".", os.path.expanduser(args[pos]))
+    pos = args.index("--cmd")+1
+    if pos >= len(args):
+        return None
+    inner = inspect_run(args[pos], cwd, java_only=True)
+    if not inner:
+        return None
+    full = args[1] == "green" and inner.scope == "full" and not filtered
+    return TestRun(inner.name, inner.project, "full" if full else "blocked", "rulehub")
+
+
+def inspect_run(command, cwd, *, java_only=False):
+    """一次识别工具、工程、范围和输出格式。非测试返回 None，无效重跑仍使旧结果失效。"""
+    exe, args, cwd = parse_command(command, cwd)
+    if not exe:
+        return None
+    python_module = re.fullmatch(r"python[0-9.]*", exe)
+    if python_module:
+        if args[:1] == ["-B"]:
+            args = args[1:]
+        if len(args) < 2 or args[0] != "-m":
+            return None
+        exe, args = args[1], args[2:]
+    raw = command if isinstance(command, str) else " ".join(command)
+    filtered = FILTER_ENV.search(raw)
+    if not python_module and not java_only and exe == "rulehub":
+        return task_run(args, cwd, filtered)
+    name = ALIASES.get(exe, exe)
+    tool = RUNNERS.get(name)
+    if not tool or (java_only and tool.scope is not java_scope):
+        return None
+    if python_module and tool.scope is not python_scope:
+        return None
+    result = tool.scope(exe, args, cwd)
+    if result is None:
+        return None
+    scope, project = result
+    if any(a.partition("=")[0] in NO_RUN for a in args):
+        scope = "blocked"
+    elif scope == "full" and filtered:
+        scope = "targeted"
+    return TestRun(name, os.path.realpath(project) if project else None, scope, name)
 
 
 def suite(command, cwd, *, java_only=False):
-    """返回 (是否全套候选, 真实工作目录)。不执行命令。"""
-    exe, args, cwd = parse_command(command, cwd)
-    if re.fullmatch(r"python[0-9.]*", exe) and args[:1] == ["-B"]:
-        args.pop(0)
-    if re.fullmatch(r"python[0-9.]*", exe) and len(args) >= 2 and args[0] == "-m":
-        exe, args = args[1], args[2:]
-    if exe == "rulehub" and args[:2] == ["task", "green"] and "--cmd" in args:
-        index = args.index("--cmd")+1
-        if "--project" in args:
-            pos = args.index("--project")+1
-            if pos >= len(args):
-                return False, None
-            cwd = os.path.join(cwd or ".", os.path.expanduser(args[pos]))
-        if index < len(args) and not java_only:
-            return suite(args[index], cwd, java_only=True)
-    if exe in ("mvn", "mvnw", "gradle", "gradlew"):
-        full, cwd = java_suite(exe, args, cwd)
-    elif java_only:
-        return False, None
-    elif exe in ("pytest","py.test"):
-        full = all(a in (".","tests","tests/","test","test/","-s","-x","--disable-warnings","--strict-markers","--doctest-modules")
-                   or re.fullmatch(r"-[qvs]+|--(?:tb|color|capture|durations)=.+",a) for a in args)
-    elif exe == "unittest":
-        rest = iter(args[1:])
-        full = (not args or args[0] == "discover") and all(
-            a in ("-v","-q","-b","--verbose","--quiet","--buffer","--failfast","-f") or
-            (a in ("-s","--start-directory","-t","--top-level-directory") and next(rest,"") in (".","tests","test","tests/","test/")) for a in rest)
-    elif exe in ("npm","yarn","pnpm"):
-        full = args in (["test"], ["run", "test"], ["run-script", "test"])
-    elif exe in ("dart", "flutter"):
-        full = args[:1] == ["test"] and args[1:] in ([], ["-r", "expanded"], ["--reporter", "expanded"])
-    elif exe == "go":
-        full = args[:1] == ["test"] and "./..." in args and all(
-            a in ("./...", "-v", "-race", "-cover", "-count=1", "-shuffle=on") or
-            a.startswith(("-coverprofile=", "-timeout=", "-covermode=")) for a in args[1:])
-    elif exe == "cargo":
-        full = args[:1] == ["test"] and all(a in (
-            "--all", "--workspace", "--all-targets", "--all-features", "--release", "--locked",
-            "--offline", "--quiet", "-q", "--verbose", "-v", "--no-fail-fast") for a in args[1:])
-    elif exe in ("swift", "xcodebuild"):
-        full = (args[:1] == ["test"] or exe == "xcodebuild" and "test" in args) and not any(
-            a.startswith(("-run=", "-test.run=", "--filter=", "--skip", "-only-testing", "-skip-testing")) or a.endswith((".js",".ts",".go",".swift")) or a in ("-run","-t","--test","--","--filter","--list-tests") for a in args)
-    else:
-        return False, None
-    env = r"(?:^|\s)(?:PYTEST_ADDOPTS|MAVEN_ARGS|GRADLE_OPTS|GOFLAGS)="
-    filtered = re.search(env, command if isinstance(command, str) else " ".join(command)) if exe else None
-    full = full and not filtered and not any(SKIP.match(a) for a in args)
-    return bool(full), os.path.realpath(cwd) if cwd else None
+    """保留原有的 (全套候选, 工程路径) 查询接口。"""
+    run = inspect_run(command, cwd, java_only=java_only)
+    return (run.scope == "full", run.project) if run else (False, None)
 
 
 def confirmed_result(command, output):
-    return bool(passed_count(runner(command), output))
+    run = inspect_run(command, None)
+    return bool(run and run.scope != "blocked" and passed_count(run.output_format, output))

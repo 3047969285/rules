@@ -9,7 +9,7 @@ import time
 
 from . import files, review_run
 from .results import fresh_reports, incomplete, totals
-from .verification import MARKERS, runner, suite
+from .verification import MARKERS, inspect_run
 
 
 def project_id(project):
@@ -60,7 +60,7 @@ def source_digest(project):
 def execute(tpath, kind, cmd, cwd, original):
     """先让旧结果失效，只在同一任务、同一版代码和本次运行仍有效时登记结果。"""
     path = Path(tpath)/(kind + ".json")
-    full, target = suite(cmd, cwd, java_only=True)
+    run = inspect_run(cmd, cwd, java_only=True)
     token = time.time_ns()
     pending = json.dumps({"time": token, "pending": True}).encode()
     task = Path(tpath)/"state.json"
@@ -69,9 +69,10 @@ def execute(tpath, kind, cmd, cwd, original):
     updates = {green: pending, path: pending}
     files.commit({task: original, **{p: files.read(p) for p in updates}}, updates)
     current = source_digest(cwd)
-    if kind == "green" and (not full or target != os.path.realpath(cwd)):
+    valid = run and run.scope != "blocked" and run.project == os.path.realpath(cwd)
+    if kind == "green" and (not valid or run.scope != "full"):
         raise ValueError("绿阶段要求本工程的独立全套测试命令，不能跳过、过滤或切换工程")
-    if kind == "red" and target != os.path.realpath(cwd):
+    if kind == "red" and not valid:
         raise ValueError("红阶段需要当前工程的测试命令")
     try:
         r = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=900)
@@ -79,7 +80,7 @@ def execute(tpath, kind, cmd, cwd, original):
         raise ValueError("测试命令超过 900 秒，之前的记录已失效")
     output = r.stdout + r.stderr
     out = review_run.redact(output)[-1500:]
-    counts = totals(output, runner(cmd))
+    counts = totals(output, run.name)
     if kind == "red" and r.returncode == 0:
         raise ValueError("红阶段要求测试先失败，但命令成功了。")
     if kind == "red" and (r.returncode in (126,127) or not re.search(
@@ -88,7 +89,7 @@ def execute(tpath, kind, cmd, cwd, original):
     if kind == "green":
         if r.returncode != 0 or incomplete(output):
             raise ValueError(f"全套测试失败、跳过或未执行，命令退出码 {r.returncode}\n" + out)
-        reports = fresh_reports(cwd, token, runner(cmd))
+        reports = fresh_reports(cwd, token, run.name)
         if reports and counts and reports != counts:
             raise ValueError("本轮 XML 与控制台汇总不一致，请核实模块与执行范围")
         counts = reports or counts
@@ -97,7 +98,7 @@ def execute(tpath, kind, cmd, cwd, original):
     if current != source_digest(cwd):
         raise ValueError("测试过程中源码发生变化，请重新运行")
     data = dict(cmd=review_run.redact(cmd), exit=r.returncode, tail=out, time=time.time(),
-                project=project_id(cwd), digest=current, full=full, totals=counts)
+                project=project_id(cwd), digest=current, full=run.scope == "full", totals=counts)
     files.commit({task: original, **updates}, {path: json.dumps(data, ensure_ascii=False, indent=1).encode()})
     return data
 
