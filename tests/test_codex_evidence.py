@@ -146,6 +146,27 @@ class CodexEvidence(unittest.TestCase):
                    "没有调用")
         self.check(self.good + [{"type": "event_msg", "payload": {"type": "task_started"}}], "没有调用")
 
+    def test_client_refresh_keeps_current_evidence_but_not_across_new_user_input(self):
+        refresh = ("# AGENTS.md instructions\n\n<INSTRUCTIONS>\n"
+                   "These AGENTS.md instructions replace all previously provided AGENTS.md instructions.\n"
+                   "按原目标核对结果。\n</INSTRUCTIONS>")
+        def user(text):
+            return row("message", "u", role="user", content=[dict(type="input_text", text=text)])
+        for item in (user(refresh), user("<environment_context>\n<cwd>demo</cwd>\n</environment_context>"),
+                     dict(type="event_msg", payload=dict(type="user_message", message=refresh)),
+                     dict(type="user", message=dict(content=refresh))):
+            self.check(self.good + [item])
+        self.check(self.good + [user(refresh + "\n现在检查另一个工程。")], "没有调用")
+        self.check(self.good + [user("# AGENTS.md instructions 有哪些？")], "没有调用")
+        self.check(self.good + [user(refresh)] + edit("e", "changed.py"), "最后一次修改")
+        self.check(self.good + [user(refresh), user("继续")], "没有调用")
+
+    def test_client_refresh_does_not_clear_compile_requirement(self):
+        (self.root/"pom.xml").touch()
+        text = "# AGENTS.md instructions for demo\n<INSTRUCTIONS>\n更新\n</INSTRUCTIONS>"
+        refresh = row("message", "u", role="user", content=text)
+        self.check(edit("p", "src/OrderMapper.xml") + [refresh], "缺少同一工程", "核对结果")
+
     def test_java_and_mapper_use_the_same_wrapped_records(self):
         (self.root/"pom.xml").touch()
         changed = edit("p", "src/OrderMapper.xml")

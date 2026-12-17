@@ -23,14 +23,35 @@ def text_of(content):
                      if isinstance(b, dict) and b.get("type") in ("text", "input_text", "output_text"))
 
 
-def is_real_user(entry):
-    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSynthetic"):
-        return False
-    content = obj(entry.get("message")).get("content")
-    if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
-        return False
-    text = text_of(content)
-    return bool(text.strip()) and not text.startswith(SYNTHETIC)
+CLIENT_CONTEXT = re.compile(
+    r"(?:# AGENTS\.md instructions(?: for [^\r\n]+)?\s*<INSTRUCTIONS>.*?</INSTRUCTIONS>\s*)?"
+    r"(?:<environment_context>.*?</environment_context>)?", re.S)
+
+
+def user_prompt(entry, item):
+    """None 表示客户端上下文或非用户消息。显式任务边界即使没有正文也重置。"""
+    event = item.get("type")
+    if event == "task_started":
+        return ""
+    if entry.get("isMeta") or entry.get("isSynthetic"):
+        return None
+    if event == "user_message":
+        text = str(item.get("message", ""))
+    elif event == "message" and item.get("role") == "user":
+        text = text_of(item.get("content"))
+    elif entry.get("type") == "user":
+        content = obj(entry.get("message")).get("content")
+        if isinstance(content, list) and any(obj(b).get("type") == "tool_result" for b in content):
+            return None
+        text = text_of(content)
+    else:
+        return None
+    plain = text.strip()
+    if not plain:
+        return "" if event == "user_message" else None
+    if plain.startswith(SYNTHETIC) or CLIENT_CONTEXT.fullmatch(plain):
+        return None
+    return text
 
 
 def obj(value):
@@ -245,17 +266,12 @@ def read_turn(path, cwd):
             event = item.get("type")
             if kind in ("session_meta","turn_context") and isinstance(item.get("cwd"),str):
                 current.cwd = item["cwd"]
-            user = event == "user_message" and not str(item.get("message", "")).startswith(SYNTHETIC)
-            if event == "task_started" or user or is_real_user(entry):
+            prompt = user_prompt(entry, item)
+            if prompt is not None:
                 current = Turn(current.cwd, timestamp(entry) or current.started)
-                current.prompt = text_of(obj(entry.get("message")).get("content")) or str(item.get("message", ""))
-            if event == "message":
-                text = text_of(item.get("content"))
-                if item.get("role") == "user" and text.strip() and not text.startswith(SYNTHETIC):
-                    current = Turn(current.cwd, timestamp(entry) or current.started)
-                    current.prompt = text
-                elif item.get("role") == "assistant" and item.get("phase") != "commentary":
-                    current.final = text
+                current.prompt = prompt
+            elif event == "message" and item.get("role") == "assistant" and item.get("phase") != "commentary":
+                current.final = text_of(item.get("content"))
             content = obj(entry.get("message")).get("content")
             if kind == "assistant":
                 current.final = text_of(content).strip() or current.final
