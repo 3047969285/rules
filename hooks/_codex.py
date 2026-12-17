@@ -80,3 +80,38 @@ def unwrap_output(output, tool):
     if (data.get("session_id") is None) == (data.get("exit_code") is None):
         return None, {}
     return None, data
+
+
+# 复杂脚本只识别可见的尝试，不拿片段或自定义输出证明成功。
+SCRIPT_TOKEN = re.compile(STRING + r"|//[^\n]*|/\*.*?\*/|"
+                          r"\b(?:let|const|var)\s+(\w+)\s*=\s*(" + STRING + r")|"
+                          r"\btools\.exec_command\s*\(", re.S)
+PROPERTY = re.compile(r"""(?:^|,)\s*["']?(cmd|workdir)["']?\s*(?::\s*(""" + STRING + r"""|\w+))?(?=\s*(?:,|$))""", re.S)
+
+
+def attempts(script):
+    """有限读取字面量和简单变量，避免把正文、注释中的调用当成实际执行。"""
+    if not isinstance(script, str) or "tools.exec_command" not in script:
+        return
+    variables = {}
+    for item in SCRIPT_TOKEN.finditer(script):
+        if item[1]:
+            variables[item[1]] = item[2]
+            continue
+        if not item[0].startswith("tools."):
+            continue
+        arg = ARGUMENT.match(script, item.end())
+        if not arg or not arg[1].startswith("{"):
+            continue
+        values = {}
+        for prop in PROPERTY.finditer(arg[1][1:-1]):
+            raw = prop[2] or prop[1]
+            literal = variables.get(raw, raw)
+            try:
+                value = json.loads(TOKEN.sub(json_token, literal), strict=False)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(value, str):
+                values[prop[1]] = value
+        if values.get("cmd"):
+            yield values

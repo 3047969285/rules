@@ -160,6 +160,25 @@ class TaskCommandTests(PipelineBase):
         self.assertIn("该评审的阶段是 prd", err)
         self.assertIn("下一阶段是 prd", self.t("advance", "api")[2])
 
+    def test_relative_files_and_empty_cases(self):
+        self.assertEqual(task.manifest(api("- src\\order module\\Order.java")), ["src/order module/Order.java"])
+        for path in ("C:\\Order.java", "../Order.java", "/tmp/Order.java"):
+            self.assertTrue(task.validate_api(api("- " + path)))
+        for empty in ("-", "- 待定", "写法：- 一条用例", "不适用：理由"):
+            self.assertTrue(task.validate_tests("标准", plan("标准").replace("- 一条具体用例", empty)))
+
+    def test_combined_review_commits_once_and_checks_source_before_and_after(self):
+        tpath = self.new("标准")
+        self.to_stage(tpath, "标准", "api")
+        write(self.src("OrderTest.java", test=True), "class OrderTest {}")
+        self.assertEqual(self.t("red", "--cmd", "./mvnw test -Dfixture=fail")[0], 0)
+        with mock.patch.object(task.files, "commit", wraps=task.files.commit) as save, \
+                mock.patch.object(task, "source_digest", wraps=task.source_digest) as digest:
+            task.review(tpath, "tests", local="pass", note="核对失败记录", advance_now=True)
+        self.assertEqual(save.call_count, 1)
+        self.assertEqual(digest.call_count, 2)
+        self.assertEqual(task.next_stage(task.load_state(tpath)), "impl")
+
     def test_api_validation(self):
         tpath = self.new("标准")
         write(os.path.join(tpath, "prd.md"), prd("标准"))
@@ -462,6 +481,12 @@ class HookIntegrationTests(PipelineBase, HookRunner):
         self.assertIsNone(self.hook("stage_gate.py", self.src(), content="// @PostMapping"))
         self.assertEqual(self.t("skip", "--session-id", "hs", "--reason", "直接做")[0], 0)
         self.assertIsNone(self.hook("stage_gate.py", self.src(), content="@Transactional"))
+
+    def test_transaction_annotation_and_literals_are_distinct(self):
+        risk = "@org.springframework.transaction.annotation.Transactional"
+        for sample in ('String s = "' + risk + '";', 'String s = """\n' + risk + '\n""";', '/* ' + risk + ' */'):
+            self.assertIsNone(self.hook("stage_gate.py", self.src(), content=sample))
+        self.assertIn("标准", self.hook("stage_gate.py", self.src(), content=risk)["permissionDecisionReason"])
 
     def test_non_api_change_can_document_reason_without_forged_endpoints(self):
         text = api().replace(api().splitlines()[3], "不适用，纯 SQL 优化")

@@ -47,7 +47,7 @@ def coordinates(lines, text):
             body, scope, params, name, owner = data
             members.append((kind, start, end, (offset(body), offset(scope), int(params), name, owner, annotations)))
             annotations = []
-        elif kind in ("type", "lambda"):
+        elif kind in ("type", "lambda", "declaration"):
             members.append((kind, start, end, data))
         else:
             raise ValueError("无法识别 Java 语法树节点")
@@ -61,7 +61,7 @@ def coordinates(lines, text):
     return members, boundaries
 
 
-def parse(sources):
+def parse(sources, *, errors=None):
     if not sources:
         return {}
     executable = os.environ.get("RULEHUB_JAVA") or shutil.which("java")
@@ -84,5 +84,8 @@ def parse(sources):
         try:
             parsed[path] = coordinates(block.splitlines(), sources[path])
         except (ValueError, IndexError) as error:
-            raise ValueError(f"{path.name} {error}") from None
+            detail = f"{path.name} {error}"
+            if errors is None:
+                raise ValueError(detail) from None
+            errors.append(detail)
     return parsed

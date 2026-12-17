@@ -132,9 +132,9 @@ def validate_prd(level, text):
 def manifest(text):
     entries = []
     for line in sections(text).get("新增与修改文件清单", "").splitlines():
-        m = re.match(r"\s*[-*]\s*[`\s]*([\w./$-]+)", line)
+        m = re.fullmatch(r"\s*[-*]\s+(.+?)\s*", line)
         if m and PLACEHOLDER not in line:
-            entries.append(m.group(1))
+            entries.append(m[1].strip("\x60").replace("\\", "/"))
     return entries
 
 
@@ -144,9 +144,11 @@ def validate_api(text):
     endpoints = sec.get("接口清单", "")
     if not re.fullmatch(r"不适用[，,:： ]+\s*\S.{1,}", endpoints):
         problems += [f"接口文档里没有出现「{w}」，接口要素不全" for w in API_WORDS if w not in endpoints]
-    if any(Path(e).is_absolute() or ".." in Path(e).parts for e in manifest(text)):
+    entries = manifest(text)
+    if any(not e or e == "." or Path(e).is_absolute() or re.match(r"^[A-Za-z]:", e)
+           or ".." in Path(e).parts or "\x00" in e for e in entries):
         problems.append("文件清单需要完整的工程相对路径")
-    if not manifest(text):
+    if not entries:
         problems.append("「新增与修改文件清单」里至少要有一个文件，用 - 开头逐行列出")
     return problems
 
@@ -158,8 +160,10 @@ def validate_tests(level, text):
         if body is None:
             problems.append(f"测试计划缺少「## {dim}」维度")
             continue
-        cases = [l for l in body.splitlines() if l.strip().startswith("-") and PLACEHOLDER not in l]
-        reason = re.search(r"不适用[:：]?\s*(\S.{3,})", body)
+        rows = [line.strip() for line in body.splitlines() if not line.strip().startswith("写法：")]
+        cases = [line[1:].strip() for line in rows if line.startswith("-") and PLACEHOLDER not in line]
+        cases = [case for case in cases if case not in ("", "无", "待定", "待补充", "待补全", "TODO", "略", "不适用")]
+        reason = any(re.fullmatch(r"不适用[：:，, ]+\s*(?!理由$|待定$)\S.{2,}", line) for line in rows)
         if not cases and not reason:
             problems.append(f"测试计划「{dim}」维度既没有用例，也没有写明不适用的理由")
     return problems
@@ -410,7 +414,7 @@ def external_verdict(prompt, authorized):
             "error": review_run.last_error if verdict == "unavailable" else ""}
 
 
-def review(tpath, stage, *, allow_external=False, local=None, note=""):
+def review(tpath, stage, *, allow_external=False, local=None, note="", advance_now=False):
     state, original, digest = stage_inputs(tpath, stage)
     if state.get("brief") and not local:
         raise TaskError("小型简化任务须本地独立复核并附依据")
@@ -442,6 +446,10 @@ def review(tpath, stage, *, allow_external=False, local=None, note=""):
     content = ("\n".join(report) + "\n").encode()
     rec["report_digest"] = hashlib.sha256(content).hexdigest()
     state["reviews"][stage] = rec
+    if advance_now and rec["verdict"] == "pass":
+        # 同一批输入已复核，状态与报告一起提交。单独推进仍须重新核对已保存的依据。
+        state["stages"].append(stage)
+        state["done"] = stage == "final"
     files.commit(original, {
         Path(tpath)/"reviews"/(stage + ".md"): content,
         Path(tpath)/"state.json": json.dumps(state, ensure_ascii=False, indent=1).encode(),
@@ -516,7 +524,7 @@ def gate_decision(path, session_id="", *, standard=False, multiple=False, previe
         if os.path.basename(real) in PROTECTED or "/reviews/" in "/" + rel:
             return "deny", "任务状态、红绿记录和评审记录只能由 rulehub task 命令写入，不能直接修改"
         return None
-    if not is_source(path):
+    if not standard and not is_source(path):
         return None
     proj = project_root(path)
     if not proj or not enabled("stage_gate") or not root_available():

@@ -46,6 +46,8 @@ def java_functions(text, review, classes=None, parsed=None):
     for kind, start, end, data in members:
         first = bisect_right(newlines, start)+1
         last = bisect_right(newlines, end-1)+1
+        if kind == "declaration":
+            continue
         if kind == "type":
             if classes is not None:
                 classes.append((first, last))

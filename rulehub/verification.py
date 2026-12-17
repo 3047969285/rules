@@ -9,10 +9,22 @@ from typing import Callable, NamedTuple, Optional
 from .results import fresh_reports, incomplete, totals, passed_count
 
 
-def is_source(path):
+def is_source(path, text=""):
+    """工程识别、阶段校验及编译检查共用同一个 Mapper 边界。"""
     name = "/" + path.replace("\\", "/").lower()
-    return name.endswith((".java", "mapper.xml")) or (
-        name.endswith(".xml") and any(folder in name for folder in ("/mapper/", "/mappers/")))
+    if name.endswith((".java", "mapper.xml")):
+        return True
+    if not name.endswith(".xml"):
+        return False
+    if any(folder in name for folder in ("/mapper/", "/mappers/")):
+        return True
+    if not text and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as stream:
+                text = stream.read(16384)
+        except OSError:
+            return False
+    return bool(re.search(r"<mapper(?:\s|>)", re.sub(r"<!--.*?-->", "", text, flags=re.S)))
 
 
 def is_test_file(path):
@@ -44,8 +56,13 @@ def project_root(path, *, tests=False):
         if tests and not candidate and any(os.path.isdir(os.path.join(directory, name))
                                            for name in ("tests", "test", "__tests__")):
             candidate = directory
-        if tests and not candidate and any((Path(directory)/marker).is_file() for marker in PROJECT_FILES):
-            candidate = directory
+        if tests and not candidate:
+            folder = Path(directory)
+            if any((folder/marker).is_file() for marker in PROJECT_FILES):
+                candidate = directory
+            elif (folder.name not in ("tests", "test") and not (folder/"__init__.py").is_file()
+                  and any(folder.glob("test_*.py"))):
+                candidate = directory
         if os.path.exists(os.path.join(directory, ".git")) or directory == os.path.realpath(os.path.expanduser("~")):
             break
         directory = os.path.dirname(directory)
@@ -55,7 +72,7 @@ def project_root(path, *, tests=False):
 def has_tests(root):
     """有明确的现有测试才要求自动测试。显式声称通过时始终核验证据。"""
     path = Path(root)
-    if any((path/d).is_dir() for d in ("tests", "test", "__tests__", "src/test")):
+    if any((path/d).is_dir() for d in ("tests", "test", "__tests__", "src/test")) or any(path.glob("test_*.py")):
         return True
     if (path/"package.json").is_file():
         try:
@@ -89,8 +106,12 @@ def parse_command(command, cwd):
     if len(args) > 3 and args[0] == "cd" and args[2] == "&&":
         cwd = os.path.join(cwd or ".", os.path.expanduser(args[1]))
         args = args[3:]
+    if args and os.path.basename(args[0]) == "env":
+        args.pop(0)
     while args and re.match(r"^[A-Za-z_]\w*=", args[0]):
         args.pop(0)
+    if len(args) > 2 and os.path.basename(args[0]) in ("uv", "poetry", "pipenv") and args[1] == "run":
+        args = args[2:]
     if not args or any(re.fullmatch("[();&|<>]+", a) for a in args):
         return "", [], None
     exe = os.path.basename(args.pop(0)).removesuffix(".cmd").removesuffix(".bat")
@@ -186,6 +207,7 @@ def java_scope(exe, args, cwd):
 
 def python_scope(exe, args, cwd):
     if exe == "unittest":
+        args = [arg for arg in args if arg not in ("-v", "-q", "--verbose", "--quiet", "-b", "--buffer", "-f", "--failfast")]
         rest = iter(args[1:])
         full = (not args or args[0] == "discover") and all(
             a in ("-v", "-q", "-b", "--verbose", "--quiet", "--buffer", "--failfast", "-f") or
@@ -194,7 +216,8 @@ def python_scope(exe, args, cwd):
     else:
         full = all(a in (".", "tests", "tests/", "test", "test/", "-s", "-x",
                          "--disable-warnings", "--strict-markers", "--doctest-modules")
-                   or re.fullmatch(r"-[qvs]+|--(?:tb|color|capture|durations)=.+", a) for a in args)
+                   or re.fullmatch(r"-[qvs]+|-r[aAfEsxXpP]+|--maxfail=\d+|--(?:tb|color|capture|durations)=.+", a)
+                   for a in args)
     return ("full" if full else "targeted"), cwd
 
 
@@ -206,7 +229,7 @@ def test_subcommand(exe, args, cwd):
         return None
     options = args[1:]
     if exe == "npm":
-        full = not options
+        full = options in ([], ["--", "--runInBand"])
     elif exe in ("dart", "flutter"):
         full = options in ([], ["-r", "expanded"], ["--reporter", "expanded"])
     elif exe == "go":
@@ -301,7 +324,7 @@ def inspect_run(command, cwd, *, java_only=False):
         return None
     python_module = re.fullmatch(r"python[0-9.]*", exe)
     if python_module:
-        if args[:1] == ["-B"]:
+        while args and re.fullmatch(r"-[Bu]+", args[0]):
             args = args[1:]
         if len(args) < 2 or args[0] != "-m":
             return None

@@ -13,14 +13,19 @@ HARD = [
 ]
 URI = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s:/@'\"]+:([^\s:@/'\"]{3,})@([^\s/'\"]+)")
 JDBC = re.compile(r"jdbc:[^\s'\"]*[?&;]password=([^&;\s'\"]{3,})")
-ASSIGN = re.compile(r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|token)\b['\"]?\s*[=:]\s*['\"]([^'\"\s]{8,})['\"]")
-PLACEHOLDER = re.compile(r"(?i)\{|<[^>]*>|your|example|changeme|placeholder|x{4,}|\*{3,}|process\.env|getenv|environ")
-CONFIG_FILE = re.compile(r"(?:^|/)application[\w.-]*\.(?:ya?ml|properties)$")
+FIELD_NAME = r"(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|token)"
+ASSIGN = re.compile(r"(?i)\b" + FIELD_NAME + r"""\b['"]?\s*[=:]\s*['"]([^'"\n]{3,})['"]""")
+BARE = re.compile(r"""(?i)^\s*(?:-\s+|export\s+)?(?:[\w.-]+[.-])?""" + FIELD_NAME +
+                  r"""\s*[:=]\s*([^\s'"\x60,;#]+)(?:\s*(?:#.*)?)?$""")
+PLACEHOLDER = re.compile(
+    r"(?i)^(?:\$\{[\w.-]+\}|\$[\w]+|%[\w]+%|\{[\w.]+\}|<[^>]+>|"
+    r"(?:your[-_]|example|changeme|placeholder).*|x{4,}|\*{3,}|"
+    r"(?:os\.)?(?:process\.env|environ|getenv|System\.getenv)(?:\.|\[|\().*|null|none|true|false)$")
 LOCAL_HOST = re.compile(r"^(?:localhost|127\.|0\.0\.0\.0|\[::1\])")
 
 
-def scan(text, config_file=False):
-    """返回 (必须拒绝的, 需要询问的) 每项形如 行号: 类型 配置文件 application 只查固定格式令牌 口令按 java-10 本就该放这里"""
+def scan(text):
+    """凭证规则同时适用于配置和源码。允许放置配置键不等于允许放置明文。"""
     hard, soft = [], []
     for i, line in enumerate(text.splitlines(), 1):
         if ALLOW in line:
@@ -29,14 +34,15 @@ def scan(text, config_file=False):
             m = rx.search(line)
             if m:
                 hard.append(f"{i}: {kind}")
-        if config_file:
-            continue
         for m in URI.finditer(line):
             if not PLACEHOLDER.search(m.group(1)) and not LOCAL_HOST.match(m.group(2)):
                 soft.append(f"{i}: 带密码的连接串")
-        for rx, kind in ((JDBC, "JDBC 密码参数"), (ASSIGN, "疑似明文口令")):
+        for rx, kind in ((JDBC, "JDBC 密码参数"), (ASSIGN, "疑似明文口令"), (BARE, "疑似明文口令")):
             for m in rx.finditer(line):
-                if not PLACEHOLDER.search(m.group(1)):
+                value = m.group(1)
+                if rx is BARE and (len(value) < 3 or re.search(r"[()\[\]]", value)):
+                    continue
+                if not PLACEHOLDER.search(value):
                     soft.append(f"{i}: {kind}")
     return hard, soft
 
@@ -76,6 +82,6 @@ def private_kinds(line):
             kinds.add("内网地址")
     for match in SHELL.finditer(line):
         value = next(group for group in match.groups() if group)
-        if not value.startswith(("$", "%", "<")) and not PLACEHOLDER.search(value) and len(value.strip()) >= 3:
+        if not PLACEHOLDER.fullmatch(value) and len(value.strip()) >= 3:
             kinds.add("疑似命令行明文凭证")
     return sorted(kinds)

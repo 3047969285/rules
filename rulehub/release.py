@@ -17,11 +17,15 @@ def git(repo, *args):
 
 def verify(repo, personal, branch, commit, published=False):
     root = Path(repo).expanduser().resolve(strict=True)
-    blocked = config().get("work_roots", [])
+    settings = config(strict=True)
+    blocked = settings.get("work_roots", [])
     if not isinstance(blocked, list) or not all(isinstance(r, str) and r for r in blocked):
         raise ValueError("请核对 work_roots 配置")
     for path in blocked:
-        work = Path(path).expanduser().resolve()
+        work = Path(path).expanduser()
+        if not work.is_absolute():
+            raise ValueError("工作项目保护目录必须是绝对路径")
+        work = work.resolve()
         if root == work or work in root.parents or root in work.parents:
             raise ValueError("命中工作项目范围，停止个人交付")
     if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9._-]+", personal) or not re.fullmatch(r"[a-f0-9]{40}", commit):

@@ -1,5 +1,8 @@
 """桌面端 exec/wait 与原生 Codex 事件都从已注册的 Stop 入口验收。"""
+from datetime import datetime, timezone
 import json
+import subprocess
+import time
 import os
 from pathlib import Path
 import tempfile
@@ -205,3 +208,83 @@ class CodexEvidence(unittest.TestCase):
                     shell("b"), result("b", dict(session_id=3, output="")),
                     script("c", 'text(await tools.write_stdin({session_id:3, chars:""}))'),
                     result("c", dict(exit_code=0, output=SUMMARY))], "全套")
+
+    def test_last_attempt_invalidates_prior_aliases(self):
+        for cmd in ("python3 -u -m pytest", "uv run pytest", "poetry run pytest", "env pytest",
+                    "python3 -B -m pytest -ra", "pytest --maxfail=1"):
+            base = [shell("a", "pytest"), result("a", dict(exit_code=0, output="2 passed"))]
+            self.check(base + [shell("r", cmd), result("r", dict(exit_code=1, output="2 failed"))],
+                       "全套", "2 项测试通过")
+            self.check([shell("r", cmd), result("r", dict(exit_code=0, output="2 passed"))], claim="2 项测试通过")
+
+    def test_dynamic_reruns_only_invalidate(self):
+        for raw in ['const cmd="pytest"; text(await tools.exec_command({cmd}))',
+                    'const d="."; text(await tools.exec_command({cmd:"pytest",workdir:d}))',
+                    'const start=Date.now(); text(await tools.exec_command({cmd:"pytest"}))',
+                    'const [r]=await Promise.all([tools.exec_command({cmd:"pytest"})]);text(r)',
+                    'text(await tools.exec_command({cmd:"pwd"}));text(await tools.exec_command({cmd:"pytest"}))']:
+            base = [shell("a", "pytest"), result("a", dict(exit_code=0, output="2 passed"))]
+            self.check(base + [script("r", raw), result("r", dict(exit_code=1, output="2 failed"))],
+                       "全套", "2 项测试通过")
+        self.check(self.good + [script("x", 'text("tools.exec_command({cmd: 1})")')])
+
+    def test_report_conditional_negative_and_positive_scope(self):
+        failed = [shell("a"), result("a", dict(exit_code=1, output="FAILED"))]
+        for msg in ("我无法确认测试通过。", "没有跑测试，不能说测试通过。", "如果测试通过，再发版。",
+                    "验收条件是“测试通过”", "接口评审已全部通过，尚未运行测试。", "2 项审批全部通过。"):
+            self.check(failed, claim=msg)
+        for msg in ("测试全绿", "全部用例通过", "测试 12/12 全部成功", "用例全过", "主仓测试均已通过"):
+            self.check(failed, "全套", msg)
+        partial = [shell("a", "pytest -k unit"), result("a", dict(exit_code=0, output="2 passed"))]
+        self.check(partial, claim="2 项测试通过（仅定向）。")
+        self.check(partial, "全套", "2 项定向测试通过，完整测试通过。")
+
+    def test_git_edits_before_and_after_tests_in_long_session(self):
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.root), "-c", "user.name=fixture", "-c", "user.email=fixture",
+                            "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+        def stamp(seconds):
+            return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+
+        git("init")
+        t = time.time()
+        code = self.root/"main.py"
+        code.write_text("value = 1\n")
+        events = [dict(payload="a" * 1048600), dict(type="event_msg", timestamp=stamp(t-10),
+                  payload={"type": "task_started"}), dict(self.good[0], timestamp=stamp(t-3)), self.good[1]]
+        self.check(events, "最后一次修改")
+        os.utime(code, (t-5, t-5))
+        self.check(events)
+        git("add", "main.py")
+        git("commit", "-m", "fixture")
+        self.check(events)
+        code.write_text("value = 2\n")
+        self.check(events, "最后一次修改")
+        code.unlink()
+        self.check(events, "最后一次修改")
+
+    def test_python_package_named_like_tests_still_uses_parent_suite(self):
+        package = self.root/"implementation"
+        package.mkdir()
+        (package/"__init__.py").touch()
+        (package/"test_runs.py").write_text("def record(): return 1")
+        self.check(edit("e", "implementation/main.py") + self.good)
+
+    def test_nested_project_identity_and_summary(self):
+        nested = self.root/"codex-profile"
+        nested.mkdir()
+        (nested/"test_sample.py").touch()
+        sub = [shell("v", cwd=nested),result("v",dict(exit_code=0,output="Ran 3 tests\nOK"))]
+        both = self.good + sub
+        self.check(both, claim="主仓 12 项测试通过，V4 3 项测试通过，共 15 项测试通过。")
+        self.check(both, "数量", "主仓 3 项测试通过，V4 12 项测试通过。")
+        self.check(both, claim="主仓 12 项，V4 3 项，均通过。")
+        self.check(both, "数量", "主仓 3 项，V4 12 项，均通过。")
+        self.check(both, "数量", "主仓 12 项测试通过，V4 3 项测试通过，共 16 项测试通过。")
+        changed = edit("e", "codex-profile/driver.py")
+        self.check(changed + sub, claim="V4 3 项测试通过。")
+        self.check(changed + self.good, "全套")
+        self.check(changed + both, claim="主仓 12 项测试通过，V4 3 项测试通过。")
+        self.check(edit("e", "main.py") + self.good + [sub[0],result("v",dict(exit_code=1,output="FAILED"))],
+                   "全套", "主仓 12 项测试通过，V4 测试也全部通过。")

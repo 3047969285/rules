@@ -11,13 +11,20 @@ def config_path():
     return os.environ.get("RULEHUB_CONFIG") or os.path.expanduser("~/.config/rulehub/config.json")
 
 
-def config():
+def config(*, strict=False):
     try:
         with open(config_path(), encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            raise ValueError("配置顶层必须为对象")
+        return data
+    except FileNotFoundError:
+        if not strict or not os.path.lexists(config_path()):
+            return {}
     except (OSError, ValueError):
-        return {}
+        if not strict:
+            return {}
+    raise ValueError("无法核验本地配置，停止个人交付")
 
 
 def enabled(name):

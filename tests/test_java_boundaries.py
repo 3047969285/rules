@@ -48,7 +48,8 @@ class JavaBoundaries(cli.HookRunner, unittest.TestCase):
             self.assertEqual(out.count("循环写入"), 1, out)
 
     def test_xml_tokens_and_comments(self):
-        for sql in ("select\n * from orders", "SELECT\n o.* FROM orders o", "where\n 1 = 1",
+        for sql in ("select id, t.* from orders t", "select id, * from orders",
+                    "select\n * from orders", "SELECT\n o.* FROM orders o", "where\n 1 = 1",
                     "SeLeCt <!-- fields -->\n * FROM orders", "select <![CDATA[ * ]]> from orders",
                     "select /*fields*/ * from orders", "select &#42; from orders", "select id from orders where id=\u0024{id}"):
             with self.subTest(sql=sql):
@@ -85,6 +86,31 @@ class JavaBoundaries(cli.HookRunner, unittest.TestCase):
         for content in ("select count(*) from t where 1=10", "select id from t where 1=1.2",
                         "<select>select id</select><select>* from t</select>", "<!-- from " + sigil + " -->"):
             self.assertIsNone(self.pre("/p/OrderMapper.xml", content=content))
+
+    def test_local_includes_nested_and_cycles(self):
+        prefix = '<mapper namespace="demo"><select>select id, <include refid="demo.cols"/> from orders t</select>'
+        sql = prefix + '<sql id="cols"><include refid="inner"/></sql><sql id="inner">t.*</sql></mapper>'
+        self.assertIsNotNone(self.pre("/p/OrderMapper.xml", content=sql))
+        for value in ("count(*)", "qty * price", '<include refid="cols"/>'):
+            self.assertIsNone(self.pre("/p/OrderMapper.xml", content=sql.replace("t.*", value)))
+
+    def test_documentation_uses_declarations_not_indentation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)/"Item.java"
+            target.write_text("interface API { int read(); }\nclass Item {\n"
+                              "  Item() {}\n        public int get() { return 0; }\n"
+                              "  /** 返回数量 */ public int count() { return 0; }\n}")
+            out = self.call("java_guard.py",dict(hook_event_name="PostToolUse",tool_input=dict(file_path=str(target))))
+            self.assertEqual(out.count("方法缺 JavaDoc"), 3, out)
+        self.assertIsNotNone(self.pre("/p/Item.java", content='@org.apache.ibatis.annotations.Select("query")'))
+
+    def test_invalid_file_does_not_hide_valid_sibling(self):
+        from rulehub import java_source
+        sources = {Path("Bad.java"): "class Bad { void bad( }", Path("Good.java"): "class Good { void ok() {} }"}
+        errors = []
+        found = java_source.parse(sources, errors=errors)
+        self.assertEqual(set(found), {Path("Good.java")})
+        self.assertIn("Bad.java", errors[0])
 
     def test_registered_event_matchers_include_codex_patches(self):
         hooks = Path(self.HOOKS)

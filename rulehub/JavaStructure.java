@@ -74,14 +74,16 @@ public final class JavaStructure extends TreeScanner<Void, ClassTree> {
     /** 区分顶层类型和匿名类的成员归属 */
     @Override
     public Void visitClass(ClassTree node, ClassTree owner) {
-        emit("type", node, "");
+        emit("type", node, owner == null || node.getSimpleName().length() == 0 ? "" : "nested");
         return super.visitClass(node, node);
     }
 
-    /** 只统计有方法体的声明并恢复构造器名称 */
+    /** 标识接口声明与方法体并恢复构造器名称 */
     @Override
     public Void visitMethod(MethodTree method, ClassTree owner) {
-        if (method.getBody() != null && owner != null) {
+        if (method.getBody() == null) {
+            emit("declaration", method, "");
+        } else if (owner != null) {
             String name = (method.getReturnType() == null ? owner.getSimpleName() : method.getName()).toString();
             long scope = positions.getStartPosition(unit, owner);
             long body = positions.getStartPosition(unit, method.getBody());

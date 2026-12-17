@@ -91,6 +91,11 @@ def comparison_files(directory, selected):
             yield candidate
 
 
+def head(root):
+    """新仓库尚无提交时返回空值，Git 命令失败仍由调用方处理。"""
+    return git(root, "rev-parse", "--revs-only", "HEAD").strip()
+
+
 def working_set(paths):
     """每仓库按路径批量查询，新文件全检。其他仓库的文件或同名路径互不影响。"""
     groups = defaultdict(dict)
@@ -102,12 +107,16 @@ def working_set(paths):
         groups[root][path] = real.relative_to(root)
     result = {}
     for root, names in groups.items():
+        base = head(root)
+        if not base:
+            result.update(dict.fromkeys(names))
+            continue
         pairs = list(names.items())
         for i in range(0, len(pairs), 256):
             batch = dict(pairs[i:i+256])
-            tracked = git(root, "ls-tree", "-rz", "--name-only", "HEAD", "--", *batch.values())
+            tracked = git(root, "ls-tree", "-rz", "--name-only", base, "--", *batch.values())
             tracked = set(tracked.split(b"\0"))
-            updates = {c.path: c.ranges() for c in diff(root, ["HEAD"], batch.values())}
+            updates = {c.path: c.ranges() for c in diff(root, [base], batch.values())}
             for original, name in batch.items():
                 result[original] = updates.get(root/name, []) if os.fsencode(name.as_posix()) in tracked else None
     return result

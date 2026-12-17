@@ -435,6 +435,9 @@ class RouterAndGateTests(HookRunner, unittest.TestCase):
         self.assertIn("rule-hub:backend-flow", self.route("先看看再修改 Java 接口"))
         self.assertIn("rule-hub:backend-flow", self.route("修复 Java 接口，不要改数据库"))
         self.assertIn("rs-00-rule-index", self.route("你看看我的规则体系"))
+        for turn in ("你再从架构和细节上全面排查一下我的规则体系", "把这个做成通用规则，不能光针对游戏"):
+            self.assertEqual(self.route(turn).count("rs-rule-maintenance"), 1)
+        self.assertNotIn("rs-rule-maintenance", self.route("优化订单规则体系"))
 
     def test_prompt_scaffold_leaves_the_role_to_the_model(self):
         def ask(prompt):
@@ -771,13 +774,18 @@ class SecretGuardTests(HookRunner, unittest.TestCase):
                      'password = "changeme-please"', "没有任何凭证的普通文本", "url = f\"postgres://admin:{pw}@db.corp/app\""):
             self.assertIsNone(self.pre(content=text), text)
 
-    def test_application_config_files_may_hold_passwords_but_not_tokens(self):
+    def test_application_files_accept_references_but_check_literals(self):
         def at(path, text):
             out = self.call("secret_guard.py", {"hook_event_name": "PreToolUse", "tool_input": {"file_path": path, "content": text}})
             return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None
         pw = f'api-secret: "{self.PW}"'
-        self.assertIsNone(at("/p/src/main/resources/application.yml", pw))
-        self.assertIsNone(at("/p/application-prod.properties", f"db.password={self.PW}\nspring.datasource.url=jdbc:mysql://h/a?password={self.PW}"))
+        self.assertEqual(at("/p/src/main/resources/application.yml", pw), "ask")
+        for key in ("db.password", "spring.datasource.url=jdbc:mysql://h/a?password"):
+            self.assertEqual(at("/p/application-prod.properties", "=".join((key, self.PW))), "ask")
+        self.assertIsNone(at("/p/application.yml", ": ".join(("password", "$"+"{DB_PASSWORD}"))))
+        for key in ("password", "api_key", "db.password", "access-key"):
+            self.assertEqual(at("/p/application.yml", key + ": " + self.PW), "ask")
+            self.assertEqual(at("/p/config.yaml", key + ": " + self.PW), "ask")
         self.assertEqual(at("/p/src/Config.java", pw), "ask")
         self.assertEqual(at("/p/other.yml", pw), "ask")
         self.assertEqual(at("/p/application.yml", f"key: {self.AWS}"), "deny")

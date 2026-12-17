@@ -1,6 +1,7 @@
 """运行发行入口，覆盖高风险误放行和正常补测误拦截。"""
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -18,15 +19,56 @@ from rulehub import task, verification, package, config, model
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def registered_command(event, tool=""):
+    items = json.loads((ROOT/"hooks/hooks.json").read_text())["hooks"][event]
+    command, = [h["command"] for group in items if re.fullmatch(group.get("matcher", ""), tool)
+                for h in group["hooks"]]
+    return shlex.split(command.replace("$" + "{CLAUDE_PLUGIN_ROOT}", str(ROOT)))
+
+
 def registered_stop(events, transcript, cwd, final=None):
     """使用发布清单中的唯一 Stop 命令，测试记录始终留在临时目录。"""
-    items = json.loads((ROOT/"hooks/hooks.json").read_text())["hooks"]["Stop"]
-    command, = [h["command"] for group in items for h in group["hooks"]]
-    args = shlex.split(command.replace("$" + "{CLAUDE_PLUGIN_ROOT}", str(ROOT)))
+    args = registered_command("Stop")
     transcript.write_text("\n".join(json.dumps(e) for e in events))
     payload = dict(hook_event_name="Stop", transcript_path=str(transcript), cwd=str(cwd), last_assistant_message=final)
     env = dict(os.environ, RULEHUB_VIOLATIONS=os.devnull)
     return subprocess.run(args, input=json.dumps(payload), env=env, text=True, capture_output=True, check=True).stdout
+
+
+class WriteEntry(PipelineBase):
+    def check_write(self, tool, text, disabled=()):
+        cfg = Path(self.tmp.name)/"write.json"
+        cfg.write_text(json.dumps({"hooks": {name: False for name in disabled}}))
+        payload = dict(hook_event_name="PreToolUse", cwd=self.proj, session_id="combined",
+                       tool_name=tool, tool_input={"command": text})
+        env = dict(os.environ, RULEHUB_CONFIG=str(cfg), RULEHUB_VIOLATIONS=os.devnull)
+        result = subprocess.run(registered_command("PreToolUse", tool), input=json.dumps(payload),
+                                cwd=self.proj, text=True, capture_output=True, env=env, check=True)
+        return json.loads(result.stdout or "{}").get("hookSpecificOutput", {})
+
+    def test_combined_entry_keeps_switches_and_excludes_plain_commands(self):
+        files = "*** Add File: ProbeMapper.xml\n+SELECT id, t.* FROM t\n*** Add File: notes.txt\n+"
+        body = "*** Begin Patch\n" + files + "AK" + "IA" + "A"*16 + "\n*** End Patch"
+        shell = "apply_patch <<'RULES'\n" + body + "\nRULES"
+        for tool, command in (("apply_patch", body), ("Bash", shell), ("exec_command", shell)):
+            all_hits = self.check_write(tool, command)
+            self.assertEqual(all_hits["permissionDecision"], "deny")
+            self.assertIn("SELECT", all_hits["permissionDecisionReason"])
+            self.assertIn("凭证", all_hits["permissionDecisionReason"])
+            remain = self.check_write(tool, command, ["java_guard", "stage_gate"])
+            self.assertIn("凭证", remain["permissionDecisionReason"])
+            self.assertNotIn("SELECT", remain["permissionDecisionReason"])
+            self.assertEqual(self.check_write(tool, command, ["java_guard", "stage_gate", "secret_guard"]), {})
+        for command in ("git status", "echo " + shell, "cat <<'EXAMPLE'\n" + shell + "\nEXAMPLE"):
+            self.assertEqual(self.check_write("Bash", command), {})
+
+    def test_blocked_patch_does_not_reserve_the_first_source_file(self):
+        patch = "*** Begin Patch\n*** Add File: One.java\n+class One {} // " + "AK" + "IA" + "A"*16 + "\n*** End Patch"
+        self.assertEqual(self.check_write("apply_patch", patch)["permissionDecision"], "deny")
+        plain = "*** Begin Patch\n*** Add File: Two.java\n+class Two {}\n*** End Patch"
+        self.assertEqual(self.check_write("apply_patch", plain), {})
+        third = "apply_patch <<EOF\n" + plain.replace("Two", "Three") + "\nEOF"
+        self.assertIn("流水线", self.check_write("Bash", third)["permissionDecisionReason"])
 
 
 class Commands(PipelineBase):

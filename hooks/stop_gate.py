@@ -5,8 +5,9 @@ import os
 import re
 import sys
 
-from _codex import unwrap_call, unwrap_output
-from _cfg import changes, enabled, in_scope, log_violation, trial
+from _cfg import SHELLS, changes, enabled, in_scope, log_violation, shell_patch, trial
+from _codex import attempts, unwrap_call, unwrap_output
+from _turn import reconcile, timestamp, turn_start
 
 from rulehub.verification import build_project, is_source, project_root
 
@@ -94,7 +95,8 @@ def tool_result(block):
 class Turn:
     """同一轮按调用顺序保存操作。编译和测试共用工具结果与异步状态。"""
 
-    def __init__(self, cwd):
+    def __init__(self, cwd, started=0):
+        self.started, self.times, self.unverified = started, {}, False
         self.cwd = cwd
         self.prompt = self.final = ""
         self.uses, self.results, self.status = [], {}, {}
@@ -157,6 +159,8 @@ class Turn:
         if uid in self.seen:
             return
         self.seen.add(uid)
+        if self.started:
+            self.times[uid] = timestamp(entry) or self.started
         if name == "wait" and isinstance(inp.get("cell_id"), str):
             previous = self.cells.pop(inp["cell_id"], None)
             if previous is not None:
@@ -164,9 +168,17 @@ class Turn:
             return
         if name == "exec":
             call = unwrap_call(block.get("input"))
-            if call:
-                name, inp, intact = call
-                self.wrapped[uid] = name if intact else ""
+            if call and call[2]:
+                name, inp, _ = call
+                self.wrapped[uid] = name
+            else:
+                self.wrapped[uid] = ""
+                for attempt in attempts(block.get("input")):
+                    self.register("exec_command", uid, attempt, entry, block)
+                if call and call[0] != "exec_command":
+                    self.register(call[0], uid, call[1], entry, block)
+                self.uses.append(dict(name="exec", id=uid, input={}))
+                return
         self.register(name, uid, inp, entry, block)
 
     def register(self, name, uid, inp, entry, block):
@@ -182,6 +194,8 @@ class Turn:
                 if inp.get("chars"):
                     self.status[original] = False
             return
+        if name in SHELLS and (body := shell_patch(inp.get("command", inp.get("cmd")))):
+            name, inp = "apply_patch", {"patch": body}
         if name == "apply_patch":
             patch = {"tool_name": name, "tool_input": inp or block.get("input"), "cwd": base}
             if block.get("type") == "patch_apply_end":
@@ -191,7 +205,7 @@ class Turn:
             for path in paths:
                 self.uses.append(dict(name="Edit", id=uid, patch=True, input={"file_path":os.path.join(base or "", path)}))
             return
-        if name in ("Bash", "exec_command", "shell", "shell_command"):
+        if name in SHELLS:
             name = "Bash"
             inp = {"command": inp.get("command", inp.get("cmd", "")), "workdir": base}
         elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and isinstance(inp.get("file_path"), str):
@@ -222,21 +236,23 @@ class Turn:
 def read_turn(path, cwd):
     """读取一次记录。系统提示和工具结果均不能重置用户轮次。"""
     current = Turn(cwd)
-    with open(path, encoding="utf-8", errors="replace") as stream:
+    with open(path, "rb") as stream:
+        if stream.seekable():
+            stream.seek(turn_start(stream))
         for line in stream:
-            entry = obj(line)
+            entry = obj(line.decode("utf-8", errors="replace"))
             kind, item = entry.get("type"), obj(entry.get("payload"))
             event = item.get("type")
             if kind in ("session_meta","turn_context") and isinstance(item.get("cwd"),str):
                 current.cwd = item["cwd"]
             user = event == "user_message" and not str(item.get("message", "")).startswith(SYNTHETIC)
             if event == "task_started" or user or is_real_user(entry):
-                current = Turn(current.cwd)
+                current = Turn(current.cwd, timestamp(entry) or current.started)
                 current.prompt = text_of(obj(entry.get("message")).get("content")) or str(item.get("message", ""))
             if event == "message":
                 text = text_of(item.get("content"))
                 if item.get("role") == "user" and text.strip() and not text.startswith(SYNTHETIC):
-                    current = Turn(current.cwd)
+                    current = Turn(current.cwd, timestamp(entry) or current.started)
                     current.prompt = text
                 elif item.get("role") == "assistant" and item.get("phase") != "commentary":
                     current.final = text
@@ -247,6 +263,7 @@ def read_turn(path, cwd):
             for block in blocks if isinstance(blocks,list) else []:
                 if isinstance(block,dict):
                     current.record(block,entry)
+    reconcile(current)
     return current
 
 

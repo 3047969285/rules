@@ -9,8 +9,9 @@ from _cfg import enabled, log_violation, reviewers, trial
 from rulehub.experiment import VERDICT_HINT
 from rulehub import preflight
 from rulehub.verification import has_tests, is_source, project_root, test_attempts
-from rulehub.claims import TestReport, claims, targeted_only, verify_suites
+from rulehub.claims import TestReport, claims, factual, targeted_only, verify_suites
 from _secrets import redact
+from _turn import CODE_EXT
 from stop_gate import compile_problem, obj, read_turn
 from rulehub.review_run import ask_reviewer, extract_json
 from rulehub.reviewer import IDS, instructions
@@ -18,9 +19,6 @@ from rulehub.reviewer import IDS, instructions
 CLAIM = re.compile(r"已实测|实测(?:通过|过|结果|确认|有效)|经实测|验证通过|已验证|测试(?:已|全部|全部已|均已|都)?通过|全部通过|全过|都通过|编译通过|已拦截|都被拦|已生效|运行正常|已跑通|跑通了|已修复|已完成|搞定了?")
 NEGATION = re.compile(r"[未没不无]")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
-CODE_EXT = (".py", ".java", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json", ".toml", ".yml", ".yaml", ".xml", ".sh", ".mdc",
-            ".html", ".css", ".swift", ".kt", ".go", ".rs", ".c", ".cpp", ".h", ".sql", ".gradle",
-            ".dart", ".cs", ".gd", ".lua", ".ini", ".cfg", ".csv", ".tres")
 KEY_LINE = re.compile(r"Ran \d+ tests?|^OK\b|FAILED|passed|failed|Error|Traceback|✔|✘|错误|失败")
 
 
@@ -36,6 +34,7 @@ def find_claim(text):
 
 def evidence_problem(uses, final, succeeded, results):
     """测试声明独立于编辑事件。普通完成声明仍按改动类型决定是否必须验证。"""
+    final = factual(final)
     claim = find_claim(final)
     explicit, counts = claims(final)
     if not claim and not explicit:
@@ -56,7 +55,7 @@ def evidence_problem(uses, final, succeeded, results):
         if root and (explicit or root in relevant or (not is_source(location) and has_tests(root))):
             relevant[root] = index
     if relevant or explicit:
-        report = TestReport(counts, targeted_only(final))
+        report = TestReport(counts, targeted_only(final), final)
         problem = verify_suites(uses, succeeded, results, relevant, report)
         if problem:
             return "craft-excellence", problem
@@ -120,6 +119,8 @@ def main():
     final = data.get("last_assistant_message") or events.final
     if not evidence or not final:
         return block(reason) if reason else None
+    if events.unverified and claims(factual(final))[0]:
+        return block("本轮 Git 输入变化未完整核验，无法确认测试对应最后一次修改。请核对工程状态。")
     prompt, results = events.prompt, events.results
     succeeded = {uid for uid, ok in events.status.items() if ok or (ok is None and uid in events.returned)}
     uses = [u for u in events.uses if u["name"] not in EDIT_TOOLS or u["id"] in succeeded]

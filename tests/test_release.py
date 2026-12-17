@@ -65,6 +65,14 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.verify(*self.args)
 
+    def test_invalid_local_boundaries_stop_before_git(self):
+        target = self.root/"local.json"
+        with patch.dict(os.environ, RULEHUB_CONFIG=str(target)), patch.object(release,"git",side_effect=AssertionError):
+            for raw in ("{", "[]", '{"work_roots":["relative"]}', '{"work_roots":null}'):
+                target.write_text(raw)
+                with self.assertRaises(ValueError):
+                    release.verify(*self.args)
+
     def test_failure_restores_first_write(self):
         one, two = self.root/"one", self.root/"two"
         one.write_bytes(b"before")

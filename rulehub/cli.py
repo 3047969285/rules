@@ -241,14 +241,14 @@ def cmd_violations(args):
 
 
 def review_task(args, current):
-    rec = task.review(current, args.stage, allow_external=args.allow_external, local=args.local_verdict, note=args.note)
+    rec = task.review(current, args.stage, allow_external=args.allow_external, local=args.local_verdict,
+                      note=args.note, advance_now=args.advance)
     print(f"{args.stage} 评审: {rec['verdict']}（{rec['model']}）")
     for f in rec["findings"]:
         print(f"- [{f.get('rule', '')}] {f['evidence']}")
     if rec["verdict"] == "unavailable":
         print(f"复核员没有给出有效结果，{rec.get('error') or '无输出'}。请改用本地独立复核或核查评审配置。")
     if args.advance and rec["verdict"] == "pass":
-        task.advance(current, args.stage)
         print(f"已推进到 {args.stage}")
     return 0 if rec["verdict"] == "pass" or (rec["verdict"] == "skipped" and not args.advance) else 1
 

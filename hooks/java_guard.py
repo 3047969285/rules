@@ -5,21 +5,23 @@ import os
 import re
 import sys
 
-from _cfg import changes, enabled, in_scope, log_violation, new_text, trial
+from _cfg import changes, emit_decisions, enabled, in_scope, log_violation, new_text, trial
+# 命令行补丁和普通命令在客户端可能都叫 Bash。无写入时不加载 Java 和任务模块。
+if __name__ == "__main__":
+    data = json.load(sys.stdin)
+    inputs = changes(data)
+    if not inputs:
+        sys.exit(0)
+
 from rulehub import java_source, mapper, quality
 from bisect import bisect_right
 from pathlib import Path
 from rulehub.task import tests_allowed
 from rulehub.verification import is_source, is_test_file, project_root
 
-PUNCT = re.compile(r"[，。、；：！？（）《》“”‘’,.;:!?()\[\]{}\"'`*\-]")
-INNER = re.compile(r"^\s{4,}(?:(?:public|private|protected|static|final|abstract)\s+)*(?:class|enum|interface|record)\s+\w+")
-METHOD = re.compile(r"^ {4}(?:public|protected|private)\s+(?:static\s+)?(?:final\s+)?[\w<>\[\],?\s]+\s+\w+\s*\([^;]*$|^ {4}(?:public|protected|private)\s+\w+\s*\(")
-IFACE_METHOD = re.compile(r"^ {4}(?=[\w<])(?!return |throw |new )[\w<>\[\],?\s]+\s+\w+\s*\([^)]*\)\s*;$")
-
 JAVA_RULES = [
     (re.compile(r"^[ \t]{8,}.*Pattern\s*\.\s*compile\s*\(", re.M), "方法体内禁止 Pattern.compile，改类级 static final"),
-    (re.compile(r"@(?:Select|Insert|Update|Delete)\b"), "Mapper 禁止注解 SQL，写进 XML"),
+    (re.compile(r"@(?:[\w$]+\.)*(?:Select|Insert|Update|Delete)\b"), "Mapper 禁止注解 SQL，写进 XML"),
     (re.compile(r"\bthrow\s+new\s+(?:java\.lang\.)?(?:RuntimeException|Exception|Throwable)\s*\("), "禁止直接抛 RuntimeException/Exception，用业务异常"),
     (re.compile(r"\bnew\s+(?:java\.lang\.)?Thread\s*\(|\bExecutors\s*\."), "禁止 new Thread / Executors，用 ThreadPoolExecutor"),
     (re.compile(r"log\.\w+\(\s*\"[^\"]*\"\s*\+"), "日志禁止字符串拼接，用 {} 占位符"),
@@ -42,7 +44,7 @@ def log_issues(hook, issues):
 
 
 def is_mapper_xml(path, text):
-    return path.endswith(".xml") and (is_source(path) or re.search(r"<mapper(?:\s|>)", text))
+    return path.endswith(".xml") and (is_source(path, text) or is_source(path))
 
 
 def content_issues(text):
@@ -53,36 +55,28 @@ def content_issues(text):
     return [f"{line}: {msg}" for line, msg in sorted(found)]
 
 
-def scan_java(text):
-    lines = text.splitlines()
+def scan_java(text, parsed):
+    """由同一语法树定位接口、构造器、方法和内部类型，缩进不参与判定。"""
     out = content_issues(text)
-    in_doc = False
-    for i, line in enumerate(lines, 1):
-        s = line.strip()
-        if s.startswith("/*"):
-            in_doc = not s.endswith("*/")
+    if not parsed:
+        return out
+    newlines = [i for i, char in enumerate(text) if char == "\n"]
+    docs = {m.end(): m[0] for m in java_source.LITERALS.finditer(text) if m[0].startswith("/**")}
+    for kind, start, _, meta in parsed[0]:
+        line = bisect_right(newlines, start) + 1
+        if kind == "type" and meta == ["nested"]:
+            out.append(f"{line}: 禁止内部类/枚举/接口/record，须独立顶层文件")
+        if kind not in ("method", "declaration"):
             continue
-        if in_doc:
-            in_doc = "*/" not in s
-            continue
-        if s.startswith("//"):
-            continue
-        if INNER.match(line):
-            out.append(f"{i}: 禁止内部类/枚举/接口/record，须独立顶层文件")
-        if METHOD.match(line) or IFACE_METHOD.match(line):
-            j = i - 2
-            while j >= 0 and lines[j].strip().startswith("@"):
-                j -= 1
-            if j < 0 or not lines[j].strip().endswith("*/"):
-                out.append(f"{i}: 方法缺 JavaDoc")
-            else:
-                k = j
-                while k >= 0 and not lines[k].strip().startswith("/**"):
-                    k -= 1
-                first = next((l.strip().lstrip("*").strip() for l in lines[k + 1:j + 1]
-                              if l.strip().lstrip("*").strip() and not l.strip().lstrip("*").strip().startswith("@")), "")
-                if k >= 0 and PUNCT.search(first):
-                    out.append(f"{k + 1}: JavaDoc 首行含标点或符号，须纯中文无标点")
+        pos = start
+        while pos and text[pos-1].isspace():
+            pos -= 1
+        doc = docs.get(pos, "")
+        first = next((s.strip(" \t*") for s in doc[3:-2].splitlines() if s.strip(" \t*")), "")
+        if not first or first.startswith("@"):
+            out.append(f"{line}: 方法缺 JavaDoc")
+        elif not re.fullmatch(r"[\u3400-\u9fff]+", first):
+            out.append(f"{line}: JavaDoc 首行须纯中文无标点")
     return sorted(out, key=lambda x: int(x.split(":")[0]))
 
 
@@ -116,14 +110,16 @@ def post(paths):
     texts = {Path(path): Path(path).read_text(encoding="utf-8", errors="replace") for path in paths}
     java = {p: t for p, t in texts.items() if p.suffix == ".java"}
     try:
-        parsed = java_source.parse(java)
+        errors = []
+        parsed = java_source.parse(java, errors=errors)
+        yield from errors
     except ValueError as error:
         # 一个未写完的文件不能让其它文件的写后检查静默消失。
         parsed = {}
         yield "Java 方法边界未完整核验，请在交付前重新运行 quality。" + str(error)
     for path, text in texts.items():
         if path.suffix == ".java":
-            issues = scan_java(text)
+            issues = scan_java(text, parsed.get(path))
             if path in parsed:
                 methods = quality.java_functions(text, False, parsed=parsed[path])
                 issues[:0] = [msg for fn in methods if (msg := fn.length_issue())]
@@ -136,33 +132,35 @@ def post(paths):
             yield f"Java 规则体系扫描 {path.name} 发现疑似违规（启发式 请核对后修复）:\n" + "\n".join(issues[:20])
 
 
-def main():
-    if not enabled("java_guard"):
-        return
-    data = json.load(sys.stdin)
+def main(data, inputs, *, combined=False):
     before = data.get("hook_event_name") == "PreToolUse"
+    session = data.get("session_id", "")
     results, paths = [], []
-    for inp in changes(data):
-        path = inp.get("file_path", "")
-        if not path or not in_scope(path):
-            continue
-        if before:
-            result = pre(path, inp, data.get("session_id", ""))
-            if result:
-                results.append(result)
-        elif path.endswith((".java", ".xml")) and os.path.isfile(path):
-            paths.append(path)
-    if paths:
-        results.extend(post(paths))
-    if not results:
+    if enabled("java_guard"):
+        for inp in inputs:
+            path = inp.get("file_path", "")
+            if not path or not in_scope(path):
+                continue
+            if before:
+                if result := pre(path, inp, session):
+                    results.append(result)
+            elif path.endswith((".java", ".xml")) and os.path.isfile(path):
+                paths.append(path)
+    if not before:
+        if paths and (notes := list(post(paths))):
+            out = {"hookEventName": "PostToolUse", "additionalContext": "\n".join(notes[:10])}
+            print(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
         return
-    if before:
-        decision = "deny" if any(d == "deny" for d, _ in results) else "ask"
-        out = {"hookEventName": "PreToolUse", "permissionDecision": decision,
-               "permissionDecisionReason": "\n".join(reason for _, reason in results[:10])}
-    else:
-        out = {"hookEventName": "PostToolUse", "additionalContext": "\n".join(results[:10])}
-    print(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
+    if combined:
+        import secret_guard
+        import stage_gate
+        if result := secret_guard.check(inputs):
+            results.insert(0, result)
+        # 已有拦截或询问时仍检查阶段，但不能消耗这次写入的名额。
+        if result := stage_gate.check(inputs, session, preview_only=bool(results)):
+            results.insert(0, result)
+    emit_decisions(results)
 
 
-main()
+if __name__ == "__main__":
+    main(data, inputs, combined="--all" in sys.argv[1:])
