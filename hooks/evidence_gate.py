@@ -8,7 +8,7 @@ import sys
 from _cfg import enabled, log_violation, reviewers, trial
 from rulehub.experiment import VERDICT_HINT
 from rulehub import preflight
-from rulehub.verification import has_tests, is_source, project_root, test_attempts
+from rulehub.verification import has_tests, inline_assertions, is_source, project_root, test_attempts
 from rulehub.claims import TestReport, claims, factual, targeted_only, verify_suites
 from _secrets import redact
 from _turn import CODE_EXT
@@ -36,12 +36,17 @@ def evidence_problem(uses, final, succeeded, results):
     """测试声明独立于编辑事件。普通完成声明仍按改动类型决定是否必须验证。"""
     final = factual(final)
     claim = find_claim(final)
-    explicit, counts = claims(final)
+    edits = code_edits(uses)
+    assertions = 0
+    if not edits and "断言" in final:
+        last = next((u for u in reversed(uses) if u.get("name") == "Bash"), None)
+        if last and last.get("id") in succeeded:
+            assertions = inline_assertions((last.get("input") or {}).get("command"))
+    explicit, counts = claims(final, assertions=assertions)
     if not claim and not explicit:
         return None
     if not uses:
         return "code-first-facts", "回答声称已验证或完成，但本轮没有调用任何工具。请先核实结果，或明确未验证。"
-    edits = code_edits(uses)
     if not edits and not explicit:
         return None
     if edits and not any(u.get("name") == "Bash" for u in uses[edits[-1][0]+1:]):

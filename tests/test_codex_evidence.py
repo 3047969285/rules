@@ -405,12 +405,33 @@ class CodexEvidence(EvidenceFixture, unittest.TestCase):
                        "全套", "2 项测试通过")
         self.check(self.good + [script("x", 'text("tools.exec_command({cmd: 1})")')])
 
+    def test_inline_assertions_do_not_prove_a_suite_or_replace_edit_checks(self):
+        body = "value = 3\nassert value > 0\nassert value < 4"
+        report = "只对单条记录进行断言验证，全部通过，未运行全量测试。"
+        cmd = "python3 -B -E -S -c '" + body + "' && ls -A"
+        ok = result("a", dict(exit_code=0, output="ok"))
+        for command in (cmd, "python3 -c '" + body + "'", "python -B - <<'PY'\n" + body + "\nPY"):
+            run = [shell("a", command), ok]
+            self.check(run, claim=report)
+            self.check(run, claim="2 条断言全部通过。没有宣称全套测试通过。")
+            for msg in ("全部通过", "本次测试和断言全部通过", "3 条断言全部通过",
+                        report + "单元测试也全部通过。", report + " 12 项通过。"):
+                self.check(run, "全套", msg)
+            self.check(edit("e", "source.py") + run, "全套", report)
+            self.check([run[0], result("a", dict(exit_code=1, output=""))], "全套", report)
+            self.check([run[0]], "全套", report)
+            self.check(run + [shell("f", command), result("f", dict(exit_code=1, output=""))], "全套", report)
+        for wrong in ("true", "echo 'assert ok'", cmd.replace("-B", "-O"), cmd.replace("&&", "||"),
+                      cmd.replace(body, "print(\"assert ok\")"), cmd + "; true", cmd.replace(body, "# assert ok")):
+            self.check([shell("a", wrong), ok], "全套", report)
+        self.check([], "没有调用", report)
+
     def test_report_conditional_negative_and_positive_scope(self):
         failed = [shell("a"), result("a", dict(exit_code=1, output="FAILED"))]
-        for msg in ("我无法确认测试通过。", "没有跑测试，不能说测试通过。", "如果测试通过，再发版。",
+        for msg in ("未声明全套测试通过。", "仅核对结果，也未声称单元测试全部通过。", "我无法确认测试通过。", "没有跑测试，不能说测试通过。", "如果测试通过，再发版。",
                     "验收条件是“测试通过”", "接口评审已全部通过，尚未运行测试。", "2 项审批全部通过。"):
             self.check(failed, claim=msg)
-        for msg in ("测试全绿", "全部用例通过", "测试 12/12 全部成功", "用例全过", "主仓测试均已通过"):
+        for msg in ("未声明全套测试通过，但测试通过了。", "测试全绿", "全部用例通过", "测试 12/12 全部成功", "用例全过", "主仓测试均已通过"):
             self.check(failed, "全套", msg)
         partial = [shell("a", "pytest -k unit"), result("a", dict(exit_code=0, output="2 passed"))]
         self.check(partial, claim="2 项测试通过（仅定向）。")

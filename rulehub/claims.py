@@ -31,6 +31,7 @@ class TestReport(NamedTuple):
 
 NON_RESULT = re.compile(
     r"^(?:假如|如果|若|一旦|假设|只要|待|等到|计划|要求|验收条件|举例|示例|例如|if\b|when\b)|"
+    r"^(?:也|并)?(?:未|没有|没|不曾)(?:声明|声称|宣称|表示)(?:已|过)?(?:全量|全套|所有|全部|单元)?(?:测试|用例)(?:均|全部|已|都)?通过[了\s*]*$|"
     r"(?:不能|无法|未能|尚未|没有|不足以|不能据此)(?:据此|直接)?(?:说|确认|证明|表示|宣称|认定|声称|保证)|"
     r"(?:审批|评审|审核|面试|投票)(?!.*(?:测试|用例))", re.I)
 
@@ -60,11 +61,22 @@ def claim_text(text):
     return re.sub(r"单元测试|测试用例|\b(?:unittest|pytest)\b", "测试", clean, flags=re.I)
 
 
-def claims(text):
+LOCAL_ASSERTIONS = re.compile(r"(?m)(?:^|[，,。；;])([^，,。；;\n]*?)(?:(\d+)\s*(?:个|条|项)\s*)?"
+                              r"断言(?:验证|核对|检查|校验)?\s*[，,：:]?\s*(全部通过|全过)")
+
+
+def claims(text, *, assertions=0):
     text = re.sub(r"((?:测试|用例)\s*\d+/\d+\s*)全部成功", r"\1通过", text)
     text = re.sub(r"(\d+\s*(?:项|个|条)?)\s*(?:定向|局部|专项|针对性)(?:回归)?测试", r"\1 测试", text)
     text = re.sub(r"(?i)(\d+)\s+(?:targeted|focused|selected)\s+(tests?\s+passed)", r"\1 \2", text)
     clean = claim_text(text)
+    if assertions:
+        for match in reversed(list(LOCAL_ASSERTIONS.finditer(clean))):
+            if re.search(r"测试|用例|单测|全套|全量|\btests?\b", match[1], re.I):
+                continue
+            if not match[2] or int(match[2]) == assertions:
+                # 只删断言的结果动词，同句或后续的测试成功声明仍需单独核对。
+                clean = clean[:match.start(3)] + clean[match.end():]
     clean = re.sub(r"(?:测试|用例)\s*(?:结果|已|共|总计|合计)?\s*[：:]?\s*通过\s*(\d+)\s*(?:项|个|条)(?!\s*(?:测试|用例))",
                    r"测试 \1 项通过", clean)
     clean = re.sub(r"(\d+)\s*(项|个|条)\s*[，,]\s*(?=(?:全部|均|都)通过)", r"\1 \2", clean)

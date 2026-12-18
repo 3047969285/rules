@@ -1,4 +1,5 @@
 """提取独立测试命令的工程与范围，无法确认时不把它当作全套成功。"""
+import ast
 import json
 import os
 import re
@@ -374,6 +375,39 @@ def inspect_run(command, cwd, *, java_only=False):
     return TestRun(name, os.path.realpath(project) if project else None, scope, name)
 
 
+HEREDOC = re.compile(r"""([\w./-]+(?: +-[BESsIPuqv]+)*) +- +<<\s*(['"])(\w+)\2""")
+
+
+def inline_assertions(command):
+    """只读调用可说明本次顶层断言。静态解析独立 Python 脚本，不执行、不当成测试套件。"""
+    command = command_text(command)
+    if not isinstance(command, str) or "assert" not in command:
+        return 0
+    header, _, body = command.strip().partition("\n")
+    try:
+        if match := HEREDOC.fullmatch(header):
+            args = match[1].split()
+            code, marker, trailing = ("\n" + body + "\n").partition("\n" + match[3] + "\n")
+            if not marker or trailing.strip():
+                return 0
+        else:
+            lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            args = list(lexer)
+            if "-c" not in args:
+                return 0
+            index = args.index("-c")
+            tail = args[index+1:]
+            if not tail or (len(tail) > 1 and not re.fullmatch(r"&& (?:pwd|ls(?: -[alhA]+)?)", " ".join(tail[1:]))):
+                return 0
+            args, code = args[:index], tail[0]
+        if not args or not PYTHON.fullmatch(os.path.basename(args[0])) or not all(map(PYTHON_FLAGS.fullmatch, args[1:])):
+            return 0
+        return sum(isinstance(stmt, ast.Assert) for stmt in ast.parse(code).body)
+    except (SyntaxError, ValueError, RecursionError):
+        return 0
+
+
 def python_steps(command, cwd):
     """只识别同一解释器的一组受限操作。引用的 here-document 视为数据，绝不执行记录。"""
     command = command_text(command)
@@ -383,7 +417,7 @@ def python_steps(command, cwd):
     stdin, prefix = None, ""
     if body:
         prefix, _, header = line.rpartition("&&")
-        match = re.fullmatch(r"""([\w./-]+(?: +-[BESsIPuqv]+)*) +- +<<\s*(['"])(\w+)\2""", header.strip())
+        match = HEREDOC.fullmatch(header.strip())
         if not match:
             return []
         _, separator, suffix = ("\n" + body + "\n").partition("\n" + match[3] + "\n")
