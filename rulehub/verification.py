@@ -89,12 +89,25 @@ def has_tests(root):
     return True
 
 
+PYTHON = re.compile(r"(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?", re.I)
+PYTHON_FLAGS = re.compile(r"-[BESsIPuqv]+")
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
+
+
+def command_text(command):
+    """原生参数数组只在真实 shell 调用时解包，python -c 的内容不能当成命令。"""
+    if not isinstance(command, list):
+        return command
+    if not all(isinstance(arg, str) for arg in command):
+        return ""
+    if len(command) == 3 and command[1] in ("-c", "-lc") and os.path.basename(command[0]) in SHELLS:
+        return command[-1]
+    return shlex.join(command)
+
+
 def parse_command(command, cwd):
     """编译和测试共用单条命令边界。保留原工作目录，拒绝复合命令。"""
-    if isinstance(command, list):
-        if not all(isinstance(arg, str) for arg in command):
-            return "", [], None
-        command = command[-1] if len(command) == 3 and command[1] in ("-c", "-lc") else shlex.join(command)
+    command = command_text(command)
     if not isinstance(command, str) or "\x00" in command or "\n" in command.strip():
         return "", [], None
     try:
@@ -322,11 +335,22 @@ def inspect_run(command, cwd, *, java_only=False):
     exe, args, cwd = parse_command(command, cwd)
     if not exe:
         return None
-    python_module = re.fullmatch(r"python[0-9.]*", exe)
+    python_module = PYTHON.fullmatch(exe)
+    disabled = False
     if python_module:
-        while args and re.fullmatch(r"-[Bu]+", args[0]):
+        if exe.lower() in ("py", "py.exe") and args and re.fullmatch(r"-3(?:\.\d+)?", args[0]):
             args = args[1:]
-        if len(args) < 2 or args[0] != "-m":
+        while args and args[0] != "-m":
+            flag, args = args[0], args[1:]
+            if flag in ("-W", "-X") and args and not args[0].startswith("-"):
+                args = args[1:]
+            elif re.fullmatch(r"-[WX].+", flag) or PYTHON_FLAGS.fullmatch(flag):
+                continue
+            elif re.fullmatch(r"-[BESsIPuqvO]+", flag):
+                disabled = True
+            else:
+                return None
+        if len(args) < 2:
             return None
         exe, args = args[1], args[2:]
     raw = command if isinstance(command, str) else " ".join(command)
@@ -343,22 +367,76 @@ def inspect_run(command, cwd, *, java_only=False):
     if result is None:
         return None
     scope, project = result
-    if any(a.partition("=")[0] in NO_RUN for a in args):
+    if disabled or any(a.partition("=")[0] in NO_RUN for a in args):
         scope = "blocked"
     elif scope == "full" and filtered:
         scope = "targeted"
     return TestRun(name, os.path.realpath(project) if project else None, scope, name)
 
 
+def python_steps(command, cwd):
+    """只识别同一解释器的一组受限操作。引用的 here-document 视为数据，绝不执行记录。"""
+    command = command_text(command)
+    if not isinstance(command, str):
+        return []
+    line, _, body = command.strip().partition("\n")
+    stdin, prefix = None, ""
+    if body:
+        prefix, _, header = line.rpartition("&&")
+        match = re.fullmatch(r"""([\w./-]+(?: +-[BESsIPuqv]+)*) +- +<<\s*(['"])(\w+)\2""", header.strip())
+        if not match:
+            return []
+        _, separator, suffix = ("\n" + body + "\n").partition("\n" + match[3] + "\n")
+        if not separator or (prefix and suffix.strip()):
+            return []
+        stdin = match[1].split()
+        line = prefix or suffix.strip()
+    if line and not re.fullmatch(r"[\w./ =-]+(?:&&[\w./ =-]+)*", line):
+        return []
+    steps = [part.split() for part in line.split("&&")] if line else []
+    if stdin:
+        steps.insert(len(steps) if prefix else 0, stdin)
+    if not steps or not all(steps) or not PYTHON.fullmatch(os.path.basename(steps[0][0])):
+        return []
+    actions = []
+    for step in steps:
+        if step[0] in ("ls", "pwd") and actions and all(re.fullmatch("-[alhA]+", a) for a in step[1:]):
+            actions.append("view")
+            continue
+        if step[0] != steps[0][0]:
+            return []
+        if step is stdin:
+            actions.append("sample")
+            continue
+        if candidate := inspect_run(step, cwd):
+            if candidate.name not in ("unittest", "pytest") or candidate.scope != "full":
+                return []
+            actions.append(candidate)
+            continue
+        args = [x for x in step[1:] if not PYTHON_FLAGS.fullmatch(x)]
+        doc = args[:2] == ["-m", "doctest"]
+        files = args[2:] if doc else args
+        if len(files) != 1 or not re.fullmatch(r"[\w./][\w./-]*\.py", files[0]):
+            return []
+        actions.append("doc" if doc else "sample")
+    return actions
+
+
 def test_attempts(command, cwd):
-    """复合命令中的测试只使旧记录失效，命令整体退出码不证明子命令成功。"""
+    """普通复合命令只标记重跑。受限的 Python 组合还需完整的逐项结果才能采信。"""
     direct = inspect_run(command, cwd)
     if direct:
         yield direct
         return
-    if isinstance(command, list) and len(command) == 3 and command[1] in ("-c", "-lc"):
-        command = command[-1]
+    command = command_text(command)
     if not isinstance(command, str) or not re.search(r"[;&|<>\n]", command):
+        return
+    steps = python_steps(command, cwd)
+    tests = [step for step in steps if isinstance(step, TestRun)]
+    if len(steps) > 1 and len(tests) == 1:
+        test = tests[0]
+        position = "first" if steps[0] == test else "tail" if steps[-1] == test else "repeat"
+        yield test._replace(output_format=f"{test.name}-{position}")
         return
     try:
         lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)

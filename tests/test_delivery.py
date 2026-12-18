@@ -168,6 +168,31 @@ class CodeRules(unittest.TestCase):
                 self.assertIn("gross", out)
                 self.assertIn("total", out)
 
+    def test_one_flow_within_limit_is_a_review_not_a_forced_merge(self):
+        py = ("def save(a, b):\n    prepare()\n    return _write(a, b)\n"
+              "def _write(a, b):\n    check(a)\n    apply(b)\n    return b\n")
+        java = ("class Service {\n int save(int a, int b) { return write(a,b); }\n"
+                " private int write(int a, int b) { check(a); apply(b); return b; }\n}")
+        cases = [(".py", py), (".java", java)]
+        if frontend.parser_path().is_file() and shutil.which("node"):
+            cases.append((".ts", "function write(a,b){check(a); apply(b); return b}\n"
+                          "export function save(a,b){return write(a,b)}"))
+        for ext, source in cases:
+            with self.subTest(ext=ext):
+                out = self.report(source, ext)
+                self.assertIn("合回", out)
+                self.assertIn("save", out)
+                self.assertIn("write", out)
+                self.assertNotIn("单次短函数", out)
+        self.assertIn("合回", self.report(py.replace("prepare()", "prepare()\n    " * 55), ".py"))
+        for code in (py + "register(_write)\n", py + "def other(): return _write(1,2)\n",
+                     py.replace("def _write", "@atomic\ndef _write"),
+                     py.replace("prepare()", "prepare()\n    " * 56),
+                     py.replace("_write", "write")):
+            self.assertNotIn("合回", self.report(code, ".py"))
+        self.assertNotIn("合回", self.report(java.replace("private", "private synchronized"), ".java"))
+        self.assertNotIn("合回", self.report(java.replace("private", "@Transactional private"), ".java"))
+
     def test_preserve_reuse_callbacks_and_explicit_contracts(self):
         java = "class Price { int total(int n) { return gross(n); } private int gross(int n) {return n + 2;} %s }"
         py = "def total(n): return _gross(n)\ndef _gross(n): return n + 2\n"
@@ -399,6 +424,14 @@ class StopQualityTests(HookRunner, unittest.TestCase):
         self.assertEqual(self.run_stop(self.path, trial=True), "")
         self.path.write_text("def total(n): return n+1\n")
         self.assertEqual(self.run_stop(self.path), "")
+
+    def test_single_flow_review_at_stop_reuses_quality_and_allows_boundaries(self):
+        self.path.write_text("def sell(price, qty): return _finish(price, qty)\n"
+                             "def _finish(a,b):\n    check(b)\n    reserve(b)\n    return a*b\n")
+        response = json.loads(self.run_stop(self.path))
+        self.assertIn("合回", response["systemMessage"])
+        self.assertNotIn("decision", response)
+        self.assertEqual(self.run_stop(self.path, trial=True), "")
 
     def test_only_successful_local_edits_trigger_a_notice(self):
         message = json.loads(self.run_stop(self.path))

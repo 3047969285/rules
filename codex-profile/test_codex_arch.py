@@ -269,7 +269,8 @@ class Installation(unittest.TestCase):
     def test_full_code_policy_is_retained(self):
         self.call("deploy")
         policy = self.base.read_text().split("## 代码规范\n", 1)[1].split("\n## ", 1)[0].strip()
-        for clause in ("最多 60 行", "30～40 行作参考", "形参或调用实参分行写按 1 行算", "禁止把只用一次的一两行"):
+        for clause in ("最多 60 行", "30～40 行作参考", "60 行以内能写清楚就不要拆",
+                       "形参或调用实参分行写按 1 行算", "禁止把只用一次的一两行"):
             self.assertIn(clause, policy)
         self.assertEqual(self.dest.read_text().count(policy), 1)
 

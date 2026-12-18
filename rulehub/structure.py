@@ -211,9 +211,9 @@ def java_structure(owner, clean, start, newlines, loops):
 def fragments(members):
     """只比较同一作用域内可识别的调用。重名或重载方法无法唯一定位，跳过。"""
     declarations = Counter((fn.scope, fn.name) for fn in members)
-    short = {(fn.scope, fn.name): fn for fn in members if fn.private and declarations[fn.scope, fn.name] == 1
-             and (fn.simple or fn.end - fn.start < 4)}
-    if not short:
+    helpers = {(fn.scope, fn.name): fn for fn in members if fn.private and declarations[fn.scope, fn.name] == 1
+               and (fn.single_reference or fn.end - fn.start < 4)}
+    if not helpers:
         return set(), {}
     counts = Counter(key for fn in members for key in fn.calls)
     flagged, inline = set(), {}
@@ -221,11 +221,12 @@ def fragments(members):
         unique = set()
         for key in parent.calls:
             name = key[1]
-            if key == (parent.scope, parent.name) or key not in short or counts[key] != 1:
+            if key == (parent.scope, parent.name) or key not in helpers or counts[key] != 1:
                 continue
-            helper = short[key]
-            unique.add(name)
-            if helper.simple:
+            helper = helpers[key]
+            if helper.simple or helper.end - helper.start < 4:
+                unique.add(name)
+            if helper.single_reference:
                 inline[key] = parent
         numbered = [n for n in unique if re.fullmatch(r"_*(?:step|part|processPart|stage)_?\d+", n, re.I)]
         if len(numbered) >= 3 or len(unique) >= 5:

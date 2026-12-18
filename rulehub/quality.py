@@ -30,11 +30,16 @@ class Function:
     private: bool = False
     lambda_body: bool = False
     calls: tuple = ()
+    single_reference: bool = False
     simple: bool = False
     folded: int = 0
 
+    @property
+    def length(self):
+        return self.end - self.start + 1 - self.folded
+
     def length_issue(self):
-        length = self.end - self.start + 1 - self.folded
+        length = self.length
         if length > LIMIT:
             return f"{self.start}: {self.name} 共 {length} 行，超过 {LIMIT} 行。先消除重复，再按职责整理，避免碎片化。"
 
@@ -72,9 +77,11 @@ def java_functions(text, review, classes=None, parsed=None):
                               and "synchronized" not in header)
             body = text[opening+1:end-1]
             source = clean[opening+1:end-1]
-            fn.simple = (fn.private and name != owner and names[name] == 2 and 1 <= source.count(";") <= 2
+            fn.single_reference = (fn.private and name != owner and names[name] == 2
+                                   and not re.search(r"\bthrows\b", header))
+            fn.simple = (fn.single_reference and 1 <= source.count(";") <= 2
                          and not re.search(r"[{}?]|->|::|\b(if|for|while|try|switch|throw|assert|synchronized)\b", source)
-                         and not re.search(r"\bthrows\b", header) and source.count("(") <= 2)
+                         and source.count("(") <= 2)
             fn.notes = structure.java_structure(owner, source, opening+1, newlines, loops)
             if fn.private and names[name] == 1:
                 fn.notes.append((fn.start, "本文件未见引用的私有方法，核对反射、框架调用和保留原因。"))
@@ -150,7 +157,8 @@ def python_functions(text, review, classes=None):
                 statements = node.body
                 if ast.get_docstring(node) is not None:
                     statements = statements[1:]
-                if fn.private and references[fn.name] == 1 and 1 <= len(statements) <= 2:
+                fn.single_reference = fn.private and references[fn.name] == 1 and isinstance(node, ast.FunctionDef)
+                if fn.single_reference and 1 <= len(statements) <= 2:
                     fn.simple = structure.simple_python(node, statements)
                 if len(node.body) >= 3:
                     fn.signature = structure.python_signature(node)
@@ -201,7 +209,7 @@ def frontend_functions(records, classes):
         fn = Function(item["name"], item["start"], item["end"], scope=item["scope"],
                       parameters=item["parameters"], calls=tuple(map(tuple, item["calls"])),
                       private=item["private"],
-                      simple=item["simple"], folded=item["folded"])
+                      single_reference=item["singleReference"], simple=item["simple"], folded=item["folded"])
         if note:
             fn.notes = ((fn.start, note),)
         yield fn
@@ -237,9 +245,14 @@ def review(source, ranges, duplicates, report, parsed):
         if problem := fn.length_issue():
             violations.append(f"{label}:{problem}")
             failures += 1
-        if caller := single.get((fn.scope, fn.name)):
+        caller = single.get((fn.scope, fn.name))
+        if caller and fn.simple:
             violations.append(f"{label}:{fn.start} 单次短函数 {fn.name} 仅由 {caller.name}（第 {caller.start} 行）调用，"
                               "请把简单逻辑合回调用处，勿用换行或改名绕过。")
+        elif caller and caller.scope == fn.scope and caller.length + fn.length - 2 <= LIMIT:
+            # 扣掉一行声明和一行调用只作估算。返回路径、事务与独立算法仍需读代码判断。
+            notes.append((fn.start, f"{fn.name} 仅由 {caller.name} 调用。若同一业务能在 {LIMIT} 行内写清楚，"
+                                    "就合回调用处。保留独立算法和必要边界。"))
         if fn.delegate and fn.delegate != fn.name and (fn.scope, fn.delegate) in forwarding:
             notes.append((fn.start, "连续私有转发，确认是否能删去多余中间层。"))
         if fn.parameters > 5:

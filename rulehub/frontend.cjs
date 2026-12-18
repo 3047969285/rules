@@ -90,7 +90,8 @@ function inspect([ext, text]) {
   for (let i = 1; i < counts.length; i++) counts[i] = counts[i - 1] + Number(folded.has(i))
   for (const item of functions) {
     if (item.classStart) continue
-    item.simple = item.simple && !item.branches && references.get(item.name) === 2
+    item.singleReference = item.private && references.get(item.name) === 2
+    item.simple = item.simple && !item.branches && item.singleReference
     item.folded = counts[item.end] - counts[item.start]
   }
   return functions

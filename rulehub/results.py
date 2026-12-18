@@ -1,4 +1,5 @@
 """统一解析测试报告和终端结果。失败、跳过及证据不完整优先于通过数量。"""
+from collections import Counter
 import os
 from pathlib import Path
 import re
@@ -62,7 +63,50 @@ PATTERNS = {
 }
 
 
-def passed_count(exe, output, *, selected=False):
+UNIT_DETAIL = re.compile(r"^(\w+) \(([\w.]+)\)\s+\.\.\. ok[ \t]*$", re.M)
+PYTEST_DETAIL = re.compile(r"^(\S+\.py)::(.+?) +PASSED(?:\s+\[\s*\d+%\])?[ \t]*$", re.M)
+
+
+def python_count(exe, text, *, position, groups, identities):
+    """同一次运行的文件、类两种分组不能相加。只采信与唯一汇总相符的完整明细。"""
+    text = text.replace("\r\n", "\n")
+    summaries = list(re.finditer(PATTERNS[exe], text, re.I | re.M))
+    if len(summaries) != 1:
+        return 0
+    count = int(summaries[0][1])
+    if exe == "unittest":
+        if re.search(r"(?m)\.\.\. (?:skipped|FAIL|ERROR|expected failure|unexpected success)\b", text):
+            return 0
+        cases = []
+        for method, owner in UNIT_DETAIL.findall(text):
+            owner = owner.removesuffix("." + method)
+            cases.append((owner.rpartition(".")[0], owner, method))
+        start = UNIT_DETAIL.match(text.lstrip())
+        end = not text[summaries[0].end():].strip()
+    else:
+        cases = []
+        for path, item in PYTEST_DETAIL.findall(text):
+            owner, _, method = item.rpartition("::")
+            cases.append((path, path + "::" + owner if owner else path, method))
+        start = PYTEST_DETAIL.match(text.lstrip()) or re.match(r"=+ test session starts", text.lstrip())
+        end = bool(re.fullmatch(r"\s*(?:in [\d.]+s)?\s*=*\s*", text[summaries[0].end():]))
+    if len(cases) != len(set(cases)) or len(cases) > count:
+        return 0
+    if position and len(cases) != count:
+        return 0
+    if (position == "tail" and not end) or (position == "first" and not start):
+        return 0
+    if len(cases) == count and identities is not None:
+        identities.update(cases)
+    if len(cases) == count and groups is not None:
+        for level in (0, 1):
+            parts = Counter(case[level] for case in cases)
+            if len(parts) > 1 and "" not in parts and parts not in groups:
+                groups.append(parts)
+    return count
+
+
+def passed_count(exe, output, *, selected=False, groups=None, identities=None):
     """返回可核实的用例数。Go 的成功包不等于用例数，用 True 标记仅能证明成功。"""
     text = ANSI.sub("", output)
     if selected and exe in ("pytest", "cargo"):
@@ -70,6 +114,9 @@ def passed_count(exe, output, *, selected=False):
         text = re.sub(r"\b\d+ (?:deselected|filtered out)\b,?\s*", "", text)
     if incomplete(text):
         return 0
+    runner, _, position = exe.partition("-")
+    if runner in ("unittest", "pytest"):
+        return python_count(runner, text, position=position, groups=groups, identities=identities)
     if exe in ("dart", "flutter"):
         summary = re.search(r"(?:^|[\r\n])\s*\d+:\d+(?::\d+)? \+([1-9]\d*): All tests passed!\s*$", text)
         return int(summary[1]) if summary else 0

@@ -1,10 +1,11 @@
 """解析交付声明，按工程和测试工具核对最后一次运行。文本本身永远不提供测试证据。"""
+from collections import Counter
 import os
 import re
 from typing import NamedTuple
 
 from .results import passed_count
-from .verification import matches_project, test_attempts
+from .verification import matches_project, python_steps, test_attempts
 
 AFFIRMED = re.compile(
     r"(?:测试|用例)(?:也|已|全部|全部已|均已|都|均|全数|全量)?(?:通过|全绿|都绿了|全部成功)|"
@@ -41,12 +42,29 @@ def factual(text):
     return "".join(part if not NON_RESULT.search(part.lstrip(" -*#")) else " " for part in parts)
 
 
+TOTAL = re.compile(r"(?:合计|累计|总计|共计|一共|共)\s*[：:]?\s*(\d+)\s*(?:项|个|条)?\s*"
+                   r"(?=(?:测试|用例|通过|全部|均|都|[，。；;,\n]|$))")
+CASE_LABEL = re.compile(r"(?m)(?:^|[，,。；;])[ \t]*([^\W\d][\w./-]*?)[ \t]*[：:]?[ \t]*(\d+)(?:/\2)?"
+                        r"\s*(?:项|个|条)?\s*(?:测试|用例)?\s*(?:全部|均|都|已)?通过")
+
+
+SEPARATE = re.compile(r"(?im)^[ \t|*]*(文档示例|doctest|随机)[^|\n，。]*?[|：: \t]+"
+                      r"[* \t]*(\d+)/\2\s*(?:全部)?通过")
+DOC_RESULT = re.compile(r"(?m)^(\d+) passed and 0 failed\.\s+Test passed\.$")
+SAMPLE_RESULT = re.compile(r"(?m)^(\d+)\s*组[^。\n]{0,50}(?:核对|校验|验证|检查)通过[。.]?$")
+
+
+def claim_text(text):
+    clean = re.sub(r"[*\x60|✅]", " ", text)
+    clean = re.sub(r"(?<=\d),(?=\d{3}\b)", "", clean)
+    return re.sub(r"单元测试|测试用例|\b(?:unittest|pytest)\b", "测试", clean, flags=re.I)
+
+
 def claims(text):
     text = re.sub(r"((?:测试|用例)\s*\d+/\d+\s*)全部成功", r"\1通过", text)
     text = re.sub(r"(\d+\s*(?:项|个|条)?)\s*(?:定向|局部|专项|针对性)(?:回归)?测试", r"\1 测试", text)
     text = re.sub(r"(?i)(\d+)\s+(?:targeted|focused|selected)\s+(tests?\s+passed)", r"\1 \2", text)
-    clean = re.sub(r"[*\x60|✅]", " ", text)
-    clean = re.sub(r"(?<=\d),(?=\d{3}\b)", "", clean)
+    clean = claim_text(text)
     clean = re.sub(r"(?:测试|用例)\s*(?:结果|已|共|总计|合计)?\s*[：:]?\s*通过\s*(\d+)\s*(?:项|个|条)(?!\s*(?:测试|用例))",
                    r"测试 \1 项通过", clean)
     clean = re.sub(r"(\d+)\s*(项|个|条)\s*[，,]\s*(?=(?:全部|均|都)通过)", r"\1 \2", clean)
@@ -56,14 +74,18 @@ def claims(text):
                    r"\1通过\2", clean)
     counts = []
     for match in NUMBERED.finditer(clean):
-        if NEGATIVE.search(clean[max(0, match.start()-10):match.start()]):
+        prefix = clean[max(0, match.start()-10):match.start()]
+        if NEGATIVE.search(prefix):
             continue
         count = int(match[1] or match[3])
         if match[2] and int(match[2]) != count:
-            continue
-        if count > 0:
-            counts.append(count)
+            if not re.search(r"全部|均|都", match[0]) and not re.search(r"(?:全部|所有|均|都)\s*$", prefix):
+                continue
+            count = -1
+        counts.append(count)
     explicit = any(not NEGATIVE.search(clean[max(0, m.start()-10):m.start()]) for m in AFFIRMED.finditer(clean))
+    if explicit and not counts:
+        counts = [int(m[1]) for m in TOTAL.finditer(clean)]
     return bool(counts) or explicit, counts
 
 
@@ -92,19 +114,60 @@ def spans_projects(report, latest):
         len(os.path.basename(root)) > 1 and os.path.basename(root) in report.text for root, _ in latest)
 
 
-def counts_match(report, latest):
+def parts_match(plain, counts, partitions):
+    """分项必须来自同一次成功运行的同一层完整明细，不能仅用声明数字相加。"""
+    labels = CASE_LABEL.findall(plain)
+    stated = Counter(counts)
+    rest = [int(n) for name, n in labels if re.search(r"原有|既有|存量|其余|剩余", name)]
+    seen = set()
+    for label, number in labels:
+        if int(number) not in counts or label in ("测试", "用例", "共", "总计", "合计"):
+            continue
+        if label in seen:
+            return False
+        seen.add(label)
+    for parts in partitions:
+        expected = Counter(parts.values())
+        if expected != stated:
+            # “原有”可以覆盖多个完整测试类。新增各项必须有独立明细，余数只允许一项。
+            if len(rest) != 1 or len(counts) < 2 or sum(counts) != sum(parts.values()):
+                continue
+            if stated - expected != Counter(rest):
+                continue
+        named = dict(parts)
+        for name, size in parts.items():
+            short = re.split(r"::|/|\.", name.removesuffix(".py"))[-1]
+            if short not in parts:
+                named[short] = size if short not in named else None
+        if all(named.get(name) in (None, int(n)) for name, n in labels):
+            return True
+    return False
+
+
+def counts_match(report, latest, groups=None, verified=None):
     """总数与分项分别比对。具名分项还要对应工程，不能只比较排序后的数字。"""
     values = list(latest.values())
     counts = report.counts.copy()
-    total = sum(values)
-    plain = re.sub(r"[*\x60|✅]", " ", report.text)
-    labels = list(re.finditer(r"(?:合计|累计|总计|共计|一共|共)\s*(\d+)\s*(?:项|个|条)?(?:测试|用例)?", plain))
-    if len(counts) > len(values) and labels:
-        if len(labels) != 1 or int(labels[0][1]) != total or total not in counts:
+    for label, value in SEPARATE.findall(report.text):
+        kind = "sample" if label == "随机" else "doc"
+        if len(latest) != 1 or not verified or int(value) not in counts:
             return False
-        counts.remove(total)
-    if counts != [total] and sorted(counts) != sorted(values):
+        root, _ = next(iter(latest))
+        if verified.pop((root, kind), []) != [value]:
+            return False
+        counts.remove(int(value))
+    total = sum(values)
+    plain = claim_text(report.text)
+    if any(int(label[1]) != total for label in TOTAL.finditer(plain)):
         return False
+    if total in counts and len(counts) > 1:
+        counts = [n for n in counts if n != total]
+        if not counts:
+            return False
+    if counts != [total] and sorted(counts) != sorted(values):
+        if len(latest) != 1 or not groups:
+            return False
+        return parts_match(plain, counts, groups.get(next(iter(latest)), ()))
     projects = {}
     for (root, _), n in latest.items():
         if root:
@@ -128,27 +191,45 @@ def counts_match(report, latest):
 
 def verify_suites(uses, succeeded, results, relevant, report):
     """按工程和工具核对最后一轮。定向证据不改变全套命令的判定。"""
-    latest = {}
+    latest, groups, details = {}, {}, {}
+    extra = SEPARATE.search(report.text)
+    verified = {}
     default = next(iter(relevant)) if len(relevant) == 1 else ""
     for i, call in enumerate(uses):
         if call.get("name") != "Bash":
             continue
         params = call.get("input") or {}
-        for run in test_attempts(params.get("command", ""), params.get("workdir")):
+        cmd, directory = params.get("command", ""), params.get("workdir")
+        uid = call.get("id")
+        output = results.get(uid, "") if uid in succeeded else ""
+        if extra and (directory is None or isinstance(directory, str)):
+            # 文档示例和随机验证独立核对，只取同项目本版最后一次结果，不补足测试数量。
+            root = os.path.realpath(directory) if directory else default
+            if i > relevant.get(root, -1):
+                steps = python_steps(cmd, directory)
+                for kind, pattern in (("doc", DOC_RESULT), ("sample", SAMPLE_RESULT)):
+                    if kind in steps:
+                        verified[root, kind] = pattern.findall(output)
+        for run in test_attempts(cmd, directory):
             project = run.project or default
             if i <= relevant.get(project, -1):
                 continue
-            uid = call.get("id")
+            parts, cases = [], set()
             passed = 0
             selected = run.scope == "targeted"
             if run.scope != "blocked" and uid in succeeded and matches_project(project, run.name):
-                passed = passed_count(run.output_format, results.get(uid, ""), selected=selected)
+                passed = passed_count(run.output_format, output, selected=selected,
+                                      groups=parts, identities=cases)
             key = project, run.name
+            if run.output_format.endswith("-repeat") and (not cases or cases != details.get(key)):
+                passed = 0
             if passed and selected and not report.targeted:
                 # 同版补测成功只保留已验证全套记录，不累加数量，不恢复失败或过期记录。
                 latest.setdefault(key, 0)
             else:
                 latest[key] = passed
+                groups[key] = parts
+                details[key] = cases if passed else set()
     missing = relevant.keys() - {root for root, _ in latest}
     if relevant and len(report.counts) <= 1 and not spans_projects(report, latest):
         latest = {key: n for key, n in latest.items() if key[0] in relevant}
@@ -161,6 +242,6 @@ def verify_suites(uses, succeeded, results, relevant, report):
         actual = list(latest.values())
         if any(type(n) is not int for n in actual):
             return "现有记录不能证明用例数量，请补充测试报告或省略数量。"
-        if not counts_match(report, latest):
+        if not counts_match(report, latest, groups, verified):
             return "声明的通过数量与本轮测试记录不一致，请核对分项和总数，避免重复累计。"
     return ""

@@ -38,7 +38,14 @@ def edit(uid, name):
     return [script(uid, "text(await tools.apply_patch(" + json.dumps(content) + "))"), result(uid, {})]
 
 
-class CodexEvidence(unittest.TestCase):
+def verbose_suite():
+    rows = []
+    for module, case, number in (("test_first", "Price", 5), ("test_first", "Stock", 4), ("test_last", "Return", 3)):
+        rows.extend(f"test_{i} ({module}.{case}) ... ok" for i in range(number))
+    return "\n".join(rows) + "\n\n" + "-"*70 + "\n" + SUMMARY
+
+
+class EvidenceFixture:
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -59,6 +66,155 @@ class CodexEvidence(unittest.TestCase):
         else:
             self.assertEqual(out, "")
 
+
+class PythonEvidence(EvidenceFixture, unittest.TestCase):
+    def test_python_launch_flags_do_not_hide_failed_or_filtered_reruns(self):
+        for exe in ("python3.9 -B -S", "python3 -uBS", "/usr/bin/python3 -Es", "py -3.11 -B",
+                    "env python -I -u", "uv run python3 -B -S", "python.exe -S", "python3 -X dev -W error"):
+            cmd = exe + " -m unittest discover -v"
+            with self.subTest(command=cmd):
+                self.check([shell("s", cmd), result("s", dict(exit_code=0, output=SUMMARY))])
+                self.check(self.good + [shell("s", cmd), result("s", dict(exit_code=1, output=SUMMARY))], "全套")
+                self.check([shell("s", cmd + " -k subset"), result("s", dict(exit_code=0, output=SUMMARY))], "全套")
+        for flags in ("-O", "-c pass", "other.py", "-h", "-W", "-V", "-X"):
+            self.check([shell("s", "python3 " + flags + " -m unittest discover"),
+                        result("s", dict(exit_code=0, output=SUMMARY))], "全套")
+
+    def test_single_run_parts_require_distinct_complete_method_evidence(self):
+        output = verbose_suite()
+        run = [shell("s", "python3 -m unittest discover -v"), result("s", dict(exit_code=0, output=output))]
+        for claim in ("| 新增单元测试 | 3 项通过 |\n| 旧用例 | 9 项通过 |",
+                      "12 项 unittest 全部通过。甲测试 5 项通过，乙测试 4 项通过，丙测试 3 项通过。",
+                      "12 个单元测试通过，其中回归测试 9 项通过，新测试 3 项通过。",
+                      "甲测试 9 项通过，乙测试 3 项通过，共 12 项测试通过。",
+                      "12/12 tests passed. 9 tests passed, 3 tests passed.",
+                      "12 项测试通过。\n| 所有测试 | 12 项通过 |\n| 甲 | 9 项通过 |\n| 乙 | 3 项通过 |"):
+            with self.subTest(claim=claim):
+                self.check(run, claim=claim)
+        for claim in ("13 项 unittest 通过。甲测试 9 项通过，乙测试 3 项通过。",
+                      "12 个单元测试通过，甲测试 6 项通过，乙测试 6 项通过。",
+                      "甲测试 5 项通过，乙测试 4 项通过，丙测试 2 项通过。",
+                      "甲测试 9 项通过，甲测试 3 项通过。", "test_first 3 项通过，test_last 9 项通过。",
+                      "甲测试 9 项通过，乙测试 3 项通过，总计 13 项。", "13 项 unittest 全部通过"):
+            with self.subTest(claim=claim):
+                self.check(run, "数量", claim)
+        self.check(self.good, "数量", "甲测试 9 项通过，乙测试 3 项通过。")
+        self.check(run + self.good, "数量", "甲测试 9 项通过，乙测试 3 项通过。")
+        for invalid in (output.replace("test_1 (", "test_2 ("), output.replace("... ok", "... skipped 'x'", 1),
+                        output.replace("Ran 12", "Ran 11"), output + "\nFAILED\n"):
+            self.check([run[0], result("s", dict(exit_code=0, output=invalid))], "全套", "测试通过")
+
+    def test_pytest_verbose_groups_and_incomplete_rerun(self):
+        text = ("tests/test_fees.py::TestTax::test_zero PASSED   [ 33%]\n"
+                "tests/test_fees.py::TestTax::test_member PASSED [ 66%]\n"
+                "tests/test_stock.py::test_empty PASSED           [100%]\n"
+                "============== 3 passed in 0.14s ==============\n")
+        claim = "3 项 pytest 全部通过。test_fees 2 项通过，test_stock 1 项通过。"
+        for cmd in ("pytest -v", "python3 -uS -m pytest -v"):
+            with self.subTest(cmd=cmd):
+                run = [shell("p", cmd), result("p", dict(exit_code=0, output=text))]
+                self.check(run, claim=claim)
+                self.check(run, "数量", "test_fees 1 项通过，test_stock 2 项通过。")
+                self.check(run + [shell("s", "python3 -B -S -m pytest -v")], "全套", claim)
+                self.check(run + [shell("f", "python3 -B -S -m pytest -k stock"),
+                                  result("f", dict(exit_code=0, output="1 passed, 2 deselected"))], claim=claim)
+                self.check([run[0], result("p", dict(exit_code=0, output=text + "1 skipped\n"))], "全套", claim)
+
+    def test_verbose_evidence_cannot_cross_project_or_scope(self):
+        primary = [shell("p"), result("p", dict(exit_code=0, output=verbose_suite()))]
+        other = [shell("o", cwd=self.other), result("o", dict(exit_code=0, output=verbose_suite()))]
+        parts = "甲测试 9 项通过，乙测试 3 项通过。"
+        self.check(edit("e", "order.py") + other, "全套", parts)
+        self.check(primary + other, "数量", parts)
+        self.check(primary + other, claim="共 24 项测试通过")
+        self.check(primary + [shell("x", "python3 -S -m unittest discover -k stock"),
+                              result("x", dict(exit_code=1, output=verbose_suite()))], "全套", parts)
+        for wrapped in (["python", "-c", "pytest"], ["python3", "-c", "python -m unittest discover"]):
+            event = dict(type="exec_command_end", call_id="n", cwd=str(self.root),
+                         command=wrapped, exit_code=0, aggregated_output=SUMMARY + "12 passed\n")
+            self.check([dict(type="event_msg", payload=event)], "全套")
+
+    def test_grouped_history_and_independent_checks_in_same_table(self):
+        output = verbose_suite().replace("test_last.", "test_first.")
+        suite = [shell("s", "python3 -m unittest discover -v"), result("s", dict(exit_code=0, output=output))]
+        report = ("12 个单元测试通过。\n| 原有回归测试 | 9/9 通过 |\n| 新增测试 | 3/3 通过 |\n"
+                  "| 文档示例验证 | 2/2 通过 |\n| 随机数据交叉验证 | 40/40 通过 |")
+        cmd = "python3 -B -m doctest -v demo.py && python3 -B - <<'END'\ncheck()\nEND"
+        text = "2 tests in 9 items.\n2 passed and 0 failed.\nTest passed.\n40 组数据核对通过\n"
+        checks = [shell("c", cmd), result("c", dict(exit_code=0, output=text))]
+        self.check(suite + checks, claim=report)
+        self.check(suite + checks, "数量", report.replace("40/40", "41/41"))
+        self.check(suite + checks, "数量", report.replace("2/2", "8/8"))
+        self.check(suite + checks, "数量", report.replace("9/9", "6/6").replace("3/3", "6/6"))
+        self.check(suite + [shell("c", cmd, self.other), checks[1]], "数量", report)
+        self.check(suite + [checks[0], result("c", dict(exit_code=1, output=text))], "数量", report)
+        self.check(suite + [shell("c", "echo ok"), checks[1]], "数量", report)
+        for wrong in (cmd.replace("&&", "||"), cmd.replace("&&", ";"), cmd.replace("-B", "-O"),
+                      cmd + "\necho done", "python3 -c 'check()' -m doctest -v demo.py && python - <<'END'"):
+            self.check(suite + [shell("c", wrong), checks[1]], "数量", report)
+        self.check(suite + checks + [shell("f", cmd), result("f", dict(exit_code=1, output=""))], "数量", report)
+        self.check(suite, "数量", report)
+        self.check(checks, "全套", report)
+
+    def test_same_runner_tail_needs_verifiable_terminal_output(self):
+        prefix = "python3.9 -B -S demo.py && "
+        discover = "python3.9 -B -S -m unittest discover -v"
+        output = "preview\n" + verbose_suite()
+        cmd = prefix + discover
+        claim = "12 项 unittest 通过。\n| 甲 | 9 项通过 |\n| 乙 | 3 项通过 |"
+        self.check([shell("s", cmd + "\n"), result("s", dict(exit_code=0, output=output))], claim=claim)
+        for bad in (cmd + "; true", cmd + " | cat", cmd + " || true", cmd + " -k one",
+                    cmd.replace("&&", "||"), cmd.replace("&&", ";"), "echo ok && " + discover,
+                    "cd other; " + cmd, "echo '" + cmd + "'", cmd.replace("demo.py", "-c pass")):
+            with self.subTest(command=bad):
+                self.check([shell("s", bad), result("s", dict(exit_code=0, output=output))], "全套")
+        for code, text in ((1, output), (0, SUMMARY), (0, output + SUMMARY), (0, output + "another task\n"),
+                           (0, output.replace("test_0 (", "test_1 (")), (0, output.replace("... ok", "... FAIL", 1))):
+            self.check([shell("s", cmd), result("s", dict(exit_code=code, output=text))], "全套")
+
+    def test_detailed_test_followed_by_independent_checks(self):
+        first = "python3.9 -B -S -m unittest discover -v"
+        chain = first + " && python3.9 -B -S -m doctest demo.py"
+        script = " && python3.9 -B -S - <<'CHECK'\nprint('complete')\nCHECK\n"
+        output = verbose_suite() + "examples passed\n"
+        for cmd in (chain, chain + " && ls -la", chain + script, chain + script.replace("print", "# it's data\nprint")):
+            self.check([shell("a", cmd), result("a", dict(exit_code=0, output=output))])
+        for cmd in (chain + " || true", chain + script + "echo ok", chain + " && " + first,
+                    chain.replace("&&", "|"), chain + " && cat saved.log", chain + " && echo OK"):
+            self.check([shell("a", cmd), result("a", dict(exit_code=0, output=output))], "全套")
+        for code, text in ((1, output), (0, SUMMARY), (0, "example\n"+output), (0, output+SUMMARY)):
+            self.check([shell("a", chain+script), result("a", dict(exit_code=code, output=text))], "全套")
+
+    def test_successful_compound_repeat_cannot_introduce_or_replace_evidence(self):
+        cmd = "python3 -B -S -m unittest discover -v"
+        earlier = [shell("a", cmd), result("a", dict(exit_code=0, output=verbose_suite()))]
+        repeat = "python3 -B -S - <<'SCRIPT'\nprint('example')\nSCRIPT\n" + cmd + " && ls -la"
+        tail = "example\n" + verbose_suite() + "total 32\n"
+        attempt = [shell("r", repeat), result("r", dict(exit_code=0, output=tail))]
+        self.check(earlier + attempt)
+        self.check(attempt, "全套")
+        for text in (tail.replace("Price", "Unknown"), SUMMARY, tail + "FAILED\n"):
+            self.check(earlier + [attempt[0], result("r", dict(exit_code=0, output=text))], "全套")
+        for bad in (repeat.replace("&&", "||"), repeat + " ; true", repeat.replace("ls -la", "cat log")):
+            self.check(earlier + [shell("r", bad), attempt[1]], "全套")
+        self.check(earlier + [attempt[0], result("r", dict(exit_code=1, output=tail))], "全套")
+
+    def test_named_and_aggregate_counts_keep_their_roles(self):
+        both = self.good + [shell("b", cwd=self.other), result("b", dict(exit_code=0, output="Ran 3 tests\nOK"))]
+        self.check(both, claim="共 15 个单元测试全部通过。主仓 12 项测试通过，子工程 3 项测试通过。")
+        self.check(both, "数量", "共 12 项测试通过，主仓 15 项测试通过，子工程 3 项测试通过。")
+        self.check(both, "数量", "主仓 3 项 unittest 全部通过，子工程 12 项测试通过。")
+        self.check(self.good, "数量", "测试全部通过，共 13 项。")
+        self.check(self.good, "数量", "测试 12/13 全部通过")
+        self.check(self.good, "数量", "全部 12/13 个单元测试通过")
+        self.check(self.good, "数量", "所有 12/13 项 unittest 通过")
+        self.check([], claim="仅 1/2 通过，仍有失败")
+        self.check(self.good, "数量", "测试 0 项通过")
+        self.check(self.good, claim="12 个单元测试全部通过。")
+        self.check(self.good, claim="12 项测试通过。共 2 个函数，复核 1 项。")
+
+
+class CodexEvidence(EvidenceFixture, unittest.TestCase):
     def test_wait_and_process_poll_can_both_yield(self):
         start = script("a", '// @exec: {"yield_time_ms": 1}\n' + shell("a")["payload"]["input"])
         cell = "Script running with cell ID t:10\nWall time 0.1 seconds\nOutput:\n"
