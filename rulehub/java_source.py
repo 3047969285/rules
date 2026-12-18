@@ -47,7 +47,7 @@ def coordinates(lines, text):
             body, scope, params, name, owner = data
             members.append((kind, start, end, (offset(body), offset(scope), int(params), name, owner, annotations)))
             annotations = []
-        elif kind in ("type", "lambda", "declaration"):
+        elif kind in ("type", "lambda", "declaration", "argument"):
             members.append((kind, start, end, data))
         else:
             raise ValueError("无法识别 Java 语法树节点")

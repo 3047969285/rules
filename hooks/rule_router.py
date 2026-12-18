@@ -7,6 +7,7 @@ import sys
 
 from _cfg import enabled, read_violations, trial_rules
 from rulehub import experiment
+from rulehub.config import cache_dir
 
 # 插件与独立 V4 路由读取同一份意图判断。仅客户端返回格式不同。
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "codex-profile"))
@@ -30,12 +31,6 @@ def sync_warning():
     except (OSError, ValueError):
         return ""
     return "" if st.get("ok", True) else "\n【注意】上次规则同步失败，当前规则可能不是最新: " + str(st.get("message", ""))[:120]
-
-
-def experiment_notice():
-    stamp = os.path.join(os.environ.get("RULEHUB_CACHE") or os.path.expanduser("~/.cache/rulehub"), "experiment_notice")
-    trials = trial_rules()
-    return experiment.notice(read_violations(), trials, stamp) if trials else ""
 
 
 PROMPT_FORMAT = (
@@ -72,7 +67,11 @@ def main():
     msg += ("\n命中按任务技能:\n" + "\n".join(hits) if hits else "")
     if PROMPT_REQUEST.search(prompt):
         msg += PROMPT_FORMAT
-    msg += sync_warning() + experiment_notice()
+    msg += sync_warning()
+    trials = trial_rules()
+    if trials:
+        stamp = os.path.join(cache_dir(), "experiment_notice")
+        msg += experiment.notice(read_violations(), trials, stamp)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": msg}}, ensure_ascii=False))
 
 

@@ -137,9 +137,13 @@ def main():
             if external_review(prompt, uses, results, final):
                 return
     paths = [u["input"]["file_path"] for _, u in code_edits(uses) if u.get("id") in succeeded]
-    if note := preflight.notice(paths, data.get("cwd")):
+    violations = []
+    if note := preflight.notice(paths, data.get("cwd"), violations=violations):
         if trial("craft-excellence"):
             log_violation("evidence_gate", "craft-excellence", "结束时发现源码质量复核项或未验证项")
+        elif violations:
+            log_violation("evidence_gate", "craft-excellence", "超长或单次短函数，需整理本轮改动")
+            block("代码规范（规则 craft-excellence）：\n" + "\n".join(violations[:5])[:800] + "\n" + VERDICT_HINT)
         else:
             print(json.dumps({"systemMessage": note}, ensure_ascii=False))
 

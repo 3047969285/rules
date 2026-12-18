@@ -187,10 +187,11 @@ class ChangeReviewTests(unittest.TestCase):
             path.write_text(self.original)
             self.assertEqual(run("quality", "--changed", str(path))[0], 2)
 
-    def test_reuse_and_thin_chain_advice_does_not_block(self):
+    def test_reuse_stays_advisory_and_single_use_wrapper_blocks(self):
         self.file.write_text("def _one(x):\n    return _two(x)\n\ndef _two(x):\n    return process(x)\n")
         code, out, _ = run("quality", str(self.file))
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
+        self.assertIn("单次短函数 _two", out)
         self.assertIn("转发", out)
         body = "\n    data = parse(x)\n    validate(data)\n    return save(data)\n"
         self.file.write_text("def save_one(x):" + body)

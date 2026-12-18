@@ -114,12 +114,12 @@ class CodeRules(unittest.TestCase):
         calls = "".join(f"    x = step{i}(x);\n" for i in range(1, 7))
         helpers = "".join(f"private int step{i}(int x) {{return x + {i};}}\n" for i in range(1, 7))
         code = "class A {\n int run(int x){\n" + calls + "return x;\n}\n" + helpers + "}"
-        self.assertIn("零碎", self.report(code))
+        self.assertIn("零碎", self.report(code, status=1))
         self.assertNotIn("零碎", self.report(code.replace("private int", "@Transactional private int")))
         self.assertNotIn("零碎", self.report(code.replace("return x;", calls + "return x;")))
         py = "def run(x):\n" + calls.replace("step", "_step") + "    return x\n"
         py += "".join(f"def _step{i}(x): return x+{i}\n" for i in range(1, 7))
-        self.assertIn("零碎", self.report(py, ".py"))
+        self.assertIn("零碎", self.report(py, ".py", status=1))
         self.assertNotIn("零碎", self.report(py.replace("def _", "@boundary\ndef _"), ".py"))
 
     def test_python_only_counts_calls_owned_by_the_current_scope(self):
@@ -130,10 +130,10 @@ class CodeRules(unittest.TestCase):
                      calls.replace("self.", ""), "def nested(): return " + calls):
             with self.subTest(body=body):
                 self.assertNotIn("零碎", self.report(template % body, ".py"))
-        self.assertIn("零碎", self.report(template % (calls + "  # " + calls), ".py"))
-        self.assertIn("零碎", self.report(template % calls + "class B:\n" + helpers, ".py"))
+        self.assertIn("零碎", self.report(template % (calls + "  # " + calls), ".py", status=1))
+        self.assertIn("零碎", self.report(template % calls + "class B:\n" + helpers, ".py", status=1))
         shared = "    def again(self): return self._step0()\n"
-        self.assertNotIn("零碎", self.report(template % calls + shared, ".py"))
+        self.assertNotIn("零碎", self.report(template % calls + shared, ".py", status=1))
 
     def test_java_ignores_examples_and_other_receivers(self):
         helpers = "".join(f"private int step{i}() {{ return {i}; }}\n" for i in range(3))
@@ -142,10 +142,91 @@ class CodeRules(unittest.TestCase):
         for body in ("/* " + calls + " */", 'String s = "' + calls + '";', calls.replace("step", "other . step")):
             with self.subTest(body=body):
                 self.assertNotIn("零碎", self.report(template % body))
-        self.assertIn("零碎", self.report(template % (calls.replace("step", "this.step") + " // " + calls)))
+        self.assertIn("零碎", self.report(template % (calls.replace("step", "this.step") + " // " + calls), status=1))
         self.assertIn("零碎", self.report(template % calls + "class B {\n" + helpers + "}"))
         overloaded = template.replace("void run", "private int step0(int n) { return n; }\nvoid run")
-        self.assertNotIn("零碎", self.report(overloaded % calls))
+        self.assertNotIn("零碎", self.report(overloaded % calls, status=1))
+
+    def test_one_short_helper_is_enough_even_when_spread_over_lines(self):
+        rows = [
+            (".java", "class Price {\n int total(int n) { return gross(n); }\n"
+             " private int gross(int n) {\n // amount\n int value = n + 2;\n\n return value;\n }\n}"),
+            (".py", "def total(n):\n    return _gross(n)\n\ndef _gross(n):\n    # amount\n    return (\n        n + 2\n    )\n"),
+            (".py", "class Price:\n def total(self, n): return self._gross(n)\n def _gross(self, n): return n + 2"),
+            (".java", "class Price { int total(int n) { return gross(n); } private int gross(int n) { return calc(n); } }"),
+            (".py", "def total(n): return _gross(n)\ndef _gross(n): return calc(n)"),
+        ]
+        rows.extend([
+            (".py", "def total(n):\n    def gross(x): return x+2\n    return gross(n)\n"),
+            (".py", "class Price:\n    def total(self,n):\n        def gross(x): return x+2\n        return gross(n)\n"),
+            (".py", "def _gross(x): return x+2\nclass Price:\n    def total(self,n): return _gross(n)\n"),
+        ])
+        for suffix, code in rows:
+            with self.subTest(suffix=suffix, code=code):
+                out = self.report(code, suffix, status=1)
+                self.assertIn("单次短函数", out)
+                self.assertIn("gross", out)
+                self.assertIn("total", out)
+
+    def test_preserve_reuse_callbacks_and_explicit_contracts(self):
+        java = "class Price { int total(int n) { return gross(n); } private int gross(int n) {return n + 2;} %s }"
+        py = "def total(n): return _gross(n)\ndef _gross(n): return n + 2\n"
+        rows = [(".java", java % "int second(int n) {return gross(n);}"),
+                (".java", java % "void bind() {listen(this::gross);}"),
+                (".java", java.replace("private", "@Transactional private") % ""),
+                (".java", java.replace("private", "public") % ""),
+                (".java", java.replace("private", "private synchronized") % ""),
+                (".java", java % "private int gross(int n,int m) {return n+m;}"),
+                (".py", py + "def second(n): return _gross(n)\n"),
+                (".py", py + "register(_gross)\n"),
+                (".py", py + "__all__ = ['_gross']\n"),
+                (".py", py.replace("def _gross", "@permission\ndef _gross")),
+                (".py", py.replace("return n + 2", "\n    with transaction():\n        return save(n)"))]
+        for suffix, code in rows:
+            with self.subTest(suffix=suffix, code=code):
+                self.assertNotIn("单次短函数", self.report(code, suffix))
+
+    def test_frontend_short_helpers_and_exports(self):
+        if not frontend.parser_path().is_file() or not shutil.which("node"):
+            self.skipTest("未安装前端解析器")
+        fn = "const gross = n => n + 2;\nexport function total(n) { return gross(n); }"
+        for ext in sorted(frontend.EXTENSIONS):
+            self.assertIn("单次短函数", self.report(fn, ext, status=1))
+        cls = "class Price { total(n) {return this.gross(n)} private gross(n) {return n+2} }"
+        self.assertIn("单次短函数", self.report(cls, ".ts", status=1))
+        method = "const gross = n => n + 2; export class Price { total(n) { return gross(n) } }"
+        self.assertIn("单次短函数", self.report(method, ".ts", status=1))
+        for safe in ("export "+fn, fn.replace("n => n + 2", "async n => n + 2"),
+                     fn.replace("n => n + 2", "n => finalize(round(calc(n)))"), fn + "\nuse(gross);", fn + "\nconst again = gross(2);",
+                     cls.replace("private", "@auth private"), cls.replace("private", "public")):
+            self.assertNotIn("单次短函数", self.report(safe, ".ts"))
+
+    def test_parameter_rows_use_one_line_per_group(self):
+        for ext, head, call, tail, work in [
+            (".java", "class Price {\n int total(\n int a,\n int b,\n int c\n ) {\n",
+             "  sum(\n a,\n b,\n c\n );\n", "  return a;\n }\n}", "  work();\n"),
+            (".py", "def total(\n    a,\n    b,\n    c\n):\n", "    add(\n        a,\n        b,\n        c\n    )\n",
+             "    return a\n", "    work()\n"),
+            (".ts", "function total(\n a,\n b,\n c\n) {\n", "  add(\n a,\n b,\n c\n );\n", "  return a;\n}\n", "  work();\n")]:
+            if ext == ".ts" and not (frontend.parser_path().is_file() and shutil.which("node")):
+                continue
+            with self.subTest(ext=ext):
+                base = len((head+call+tail).splitlines()) - (2 if ext == ".java" else 0) - 4
+                content = head + call + work*(60-base) + tail
+                self.report(content, ext)
+                for extra in (work, "\n", "    # keep\n" if ext == ".py" else "  // keep\n"):
+                    self.assertIn("共 61 行", self.report(content.replace(call, call+extra), ext, status=1))
+
+    def test_arguments_do_not_hide_embedded_logic(self):
+        for ext, head, body, tail in [
+            (".py", "def total(n):\n    return price(\n        n,\n        (\n", "            n +\n", "            n\n        )\n    )"),
+            (".java", "class Price { void run() {\n  call(\n    x,\n    () -> {\n", "      work();\n", "    }\n  );\n} }"),
+            (".ts", "function run() {\n  call(\n    x,\n    () => {\n", "      work();\n", "    }\n  );\n}")]:
+            if ext == ".ts" and not (frontend.parser_path().is_file() and shutil.which("node")):
+                continue
+            with self.subTest(ext=ext):
+                self.report(head + body*53 + tail, ext)
+                self.assertIn("共 61 行", self.report(head + body*54 + tail, ext, status=1))
 
     def test_diagnostic_distinguishes_same_file_names_without_absolute_paths(self):
         paths = [self.root / name / "maths.py" for name in ("orders", "reports")]
@@ -200,6 +281,20 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(result, 1, err)
         self.assertIn("2 个函数", out)
         self.assertLessEqual(calls.call_count, 3)
+
+    def test_only_changed_helpers_block_and_use_the_staged_version(self):
+        before = "def total(n): return _gross(n)\ndef _gross(n): return n+1\n"
+        self.path.write_text(before)
+        self.commit()
+        self.path.write_text(before + "\ndef separate(n): return n+2\n")
+        self.assertEqual(run("quality", "--changed", str(self.path))[0], 0)
+        self.path.write_text(before.replace("n+1", "n+2"))
+        self.git("add", "-A")
+        self.path.write_text("def total(n): return n+2\n")
+        self.assertEqual(run("quality", "--changed", str(self.path))[0], 0)
+        rc, out, err = run("preflight", "--staged", str(self.repo))
+        self.assertEqual(rc, 1, err)
+        self.assertIn("单次短函数 _gross", out)
 
     def test_staged_source_is_independent_of_worktree(self):
         self.path.write_text(self.body)
@@ -296,10 +391,19 @@ class StopQualityTests(HookRunner, unittest.TestCase):
         payload = {"hook_event_name":"Stop","cwd":str(self.cwd),"transcript_path":str(transcript)}
         return self.call("evidence_gate.py", payload, str(config), {"RULEHUB_VIOLATIONS":str(self.root/"log")})
 
+    def test_one_use_wrapper_blocks_and_trial_only_logs(self):
+        self.path.write_text("def total(n): return _gross(n)\ndef _gross(n): return n+1\n")
+        out = json.loads(self.run_stop(self.path))
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("单次短函数", out["reason"])
+        self.assertEqual(self.run_stop(self.path, trial=True), "")
+        self.path.write_text("def total(n): return n+1\n")
+        self.assertEqual(self.run_stop(self.path), "")
+
     def test_only_successful_local_edits_trigger_a_notice(self):
         message = json.loads(self.run_stop(self.path))
-        self.assertIn("60 行", message["systemMessage"])
-        self.assertNotIn("decision", message)
+        self.assertEqual(message["decision"], "block")
+        self.assertIn("超过 60 行", message["reason"])
         self.assertEqual(self.run_stop(self.path, success=False), "")
         outside = self.root/"external.py"
         outside.write_bytes(self.path.read_bytes())
@@ -307,6 +411,12 @@ class StopQualityTests(HookRunner, unittest.TestCase):
         link = self.cwd/"alias.py"
         link.symlink_to(outside)
         self.assertEqual(self.run_stop(link), "")
+        self.path.write_text("def total(n):\n" + "    work()\n" * 58 + "    return n\n")
+        self.assertEqual(self.run_stop(self.path), "")
+        self.path.write_text("def total(a,b,c,d,e,f): return a\n")
+        note = json.loads(self.run_stop(self.path))
+        self.assertIn("参数过多", note["systemMessage"])
+        self.assertNotIn("decision", note)
 
     def test_trial_logs_no_contents_and_does_not_warn(self):
         self.assertEqual(self.run_stop(self.path, trial=True), "")

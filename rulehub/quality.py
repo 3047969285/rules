@@ -30,9 +30,11 @@ class Function:
     private: bool = False
     lambda_body: bool = False
     calls: tuple = ()
+    simple: bool = False
+    folded: int = 0
 
     def length_issue(self):
-        length = self.end - self.start + 1
+        length = self.end - self.start + 1 - self.folded
         if length > LIMIT:
             return f"{self.start}: {self.name} 共 {length} 行，超过 {LIMIT} 行。先消除重复，再按职责整理，避免碎片化。"
 
@@ -43,32 +45,41 @@ def java_functions(text, review, classes=None, parsed=None):
     members, loops = parsed if parsed is not None else java_source.parse({path: text})[path]
     clean = java_source.mask(text)
     newlines = [i for i, ch in enumerate(text) if ch == "\n"]
+    folded = sorted({bisect_right(newlines, start)+1 for kind, start, _, _ in members if kind == "argument"})
+    names = Counter(re.findall(r"[\w$]+", clean)) if review else {}
     for kind, start, end, data in members:
         first = bisect_right(newlines, start)+1
         last = bisect_right(newlines, end-1)+1
-        if kind == "declaration":
+        if kind in ("declaration", "argument"):
             continue
         if kind == "type":
             if classes is not None:
                 classes.append((first, last))
             continue
         if kind == "lambda":
-            yield Function("Lambda", first, last, parameters=int(data[0]), lambda_body=True)
+            yield Function("Lambda", first, last, parameters=int(data[0]), lambda_body=True,
+                           folded=bisect_right(folded, last) - bisect_right(folded, first))
             continue
         opening, scope, params, name, owner, annotations = data
         header = clean[start:opening]
         for a, b in annotations:
             header = header[:a-start]+" "*(b-a)+header[b-start:]
         first = bisect_right(newlines, start+len(header)-len(header.lstrip()))+1
-        fn = Function(name, first, last, scope, parameters=params)
+        fn = Function(name, first, last, scope, parameters=params,
+                      folded=bisect_right(folded, last) - bisect_right(folded, first))
         if review:
             fn.private = bool(re.search(r"\bprivate\b", header) and not annotations
                               and "synchronized" not in header)
             body = text[opening+1:end-1]
             source = clean[opening+1:end-1]
+            fn.simple = (fn.private and name != owner and names[name] == 2 and 1 <= source.count(";") <= 2
+                         and not re.search(r"[{}?]|->|::|\b(if|for|while|try|switch|throw|assert|synchronized)\b", source)
+                         and not re.search(r"\bthrows\b", header) and source.count("(") <= 2)
             fn.notes = structure.java_structure(owner, source, opening+1, newlines, loops)
+            if fn.private and names[name] == 1:
+                fn.notes.append((fn.start, "本文件未见引用的私有方法，核对反射、框架调用和保留原因。"))
             if not TYPE.search(source):
-                fn.calls = tuple(m[2] for m in structure.JAVA_CALL.finditer(source) if not m[1])
+                fn.calls = tuple((scope, m[2]) for m in structure.JAVA_CALL.finditer(source) if not m[1])
             if source.count(";") >= 3 and len(body.strip().splitlines()) >= 3:
                 fn.body = textwrap.dedent(body).strip()
                 fn.signature = structure.java_signature(header, source, body, java_source.LITERALS)
@@ -111,12 +122,14 @@ def python_functions(text, review, classes=None):
         tree = ast.parse(text)
     except SyntaxError as error:
         raise ValueError(f"Python 语法错误，第 {error.lineno} 行未验证") from None
+    folded, references = structure.python_layout(tree)
     for scope in ast.walk(tree):
         if isinstance(scope, ast.Lambda):
             args = scope.args
             count = len(args.posonlyargs + args.args + args.kwonlyargs) + bool(args.vararg) + bool(args.kwarg)
             yield Function("Lambda", scope.lineno, scope.end_lineno, parameters=count,
-                           indent=scope.col_offset, lambda_body=True)
+                           indent=scope.col_offset, lambda_body=True,
+                           folded=bisect_right(folded, scope.end_lineno) - bisect_right(folded, scope.lineno))
         if classes is not None and isinstance(scope, ast.ClassDef):
             classes.append((scope.lineno, scope.end_lineno))
         for node in ast.iter_child_nodes(scope):
@@ -124,18 +137,24 @@ def python_functions(text, review, classes=None):
                 continue
             fn = Function(node.name, node.lineno, node.end_lineno, id(scope))
             fn.indent = node.col_offset
+            fn.folded = bisect_right(folded, fn.end) - bisect_right(folded, fn.start)
             if review:
                 params = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
                 receiver = None
                 if isinstance(scope, ast.ClassDef):
                     receiver = params[0].arg if params and params[0].arg in ("self", "cls") else ""
-                fn.notes, fn.calls = structure.python_structure(node, receiver)
+                fn.notes, fn.calls = structure.python_structure(node, receiver, id(scope), id(tree))
                 fn.parameters = len(params) - int(bool(receiver)) + bool(node.args.vararg) + bool(node.args.kwarg)
-                fn.private = node.name.startswith("_") and not node.name.startswith("__") and not node.decorator_list
-            if review and len(node.body) >= 3:
-                fn.signature = structure.python_signature(node)
-                fn.body = ast.dump(ast.Module(body=node.body, type_ignores=[]))
-            if review:
+                hidden = node.name.startswith("_") and not node.name.startswith("__")
+                fn.private = not node.decorator_list and (hidden or isinstance(scope, structure.PY_FUNCTIONS))
+                statements = node.body
+                if ast.get_docstring(node) is not None:
+                    statements = statements[1:]
+                if fn.private and references[fn.name] == 1 and 1 <= len(statements) <= 2:
+                    fn.simple = structure.simple_python(node, statements)
+                if len(node.body) >= 3:
+                    fn.signature = structure.python_signature(node)
+                    fn.body = ast.dump(ast.Module(body=node.body, type_ignores=[]))
                 fn.delegate = python_forward(node)
             yield fn
 
@@ -179,7 +198,10 @@ def frontend_functions(records, classes):
             classes.append((item["classStart"], item["end"]))
             continue
         note = structure.complexity(item["branches"], item["depth"])
-        fn = Function(item["name"], item["start"], item["end"], parameters=item["parameters"])
+        fn = Function(item["name"], item["start"], item["end"], scope=item["scope"],
+                      parameters=item["parameters"], calls=tuple(map(tuple, item["calls"])),
+                      private=item["private"],
+                      simple=item["simple"], folded=item["folded"])
         if note:
             fn.notes = ((fn.start, note),)
         yield fn
@@ -196,12 +218,12 @@ def review(source, ranges, duplicates, report, parsed):
         members = list(python_functions(text, True, classes))
     forwarding = {(f.scope, f.name): f.delegate for f in members if f.delegate}
     checked = failures = 0
+    violations = []
     notes = [(line, msg) for line, msg in report if changes.intersects(ranges, line, line)]
     for start, end in classes:
         if end - start + 1 > 300 and changes.intersects(ranges, start, end):
             notes.append((start, f"类职责复核，共 {end - start + 1} 行，先看是否有多个独立的变化原因。"))
-    fragments = structure.fragments(members)
-    names = Counter(re.findall(r"[\w$]+", java_source.mask(text))) if path.suffix == ".java" else {}
+    fragments, single = structure.fragments(members)
     for fn in members:
         touched = changes.intersects(ranges, fn.start, fn.end, fn.indent)
         if fn.body:
@@ -213,12 +235,13 @@ def review(source, ranges, duplicates, report, parsed):
             continue
         checked += 1
         if problem := fn.length_issue():
-            print(f"{label}:{problem}")
+            violations.append(f"{label}:{problem}")
             failures += 1
+        if caller := single.get((fn.scope, fn.name)):
+            violations.append(f"{label}:{fn.start} 单次短函数 {fn.name} 仅由 {caller.name}（第 {caller.start} 行）调用，"
+                              "请把简单逻辑合回调用处，勿用换行或改名绕过。")
         if fn.delegate and fn.delegate != fn.name and (fn.scope, fn.delegate) in forwarding:
             notes.append((fn.start, "连续私有转发，确认是否能删去多余中间层。"))
-        if fn.private and names.get(fn.name) == 1:
-            notes.append((fn.start, "本文件未见引用的私有方法，核对反射、框架调用和保留原因。"))
         if fn.parameters > 5:
             notes.append((fn.start, f"参数过多候选，共 {fn.parameters} 个，核对是否属于同一业务对象。"))
         if (fn.scope, fn.name, fn.start) in fragments:
@@ -226,7 +249,7 @@ def review(source, ranges, duplicates, report, parsed):
         notes.extend(fn.notes)
     for line, message in sorted(set(notes)):
         print(f"复核 {label}:{line} {message}")
-    return checked, failures, len(set(notes))
+    return checked, failures, len(set(notes)), violations
 
 
 def command(args):
@@ -256,8 +279,9 @@ def source_labels(paths):
             for i, (p, name) in enumerate(labels.items(), 1)}
 
 
-def inspect_sources(sources, ranges, report=None):
+def inspect_sources(sources, ranges, report=None, *, violations=None):
     report = report or {}
+    violations = [] if violations is None else violations
     parsed = frontend.parse({p: t for p, t in sources.items()
                               if p.suffix in frontend.EXTENSIONS and ranges.get(p) != []})
     compare = any(ranges.get(p) != [] for p in sources)
@@ -270,15 +294,19 @@ def inspect_sources(sources, ranges, report=None):
         if not compare or (path.suffix in frontend.EXTENSIONS and path not in parsed):
             continue
         source = (path, text, labels[path])
-        total, issues_found, count = review(source, ranges.get(path), duplicates, report.get(path, []), parsed.get(path))
+        total, issues_found, count, issues = review(source, ranges.get(path), duplicates,
+                                                     report.get(path, []), parsed.get(path))
+        violations.extend(issues)
         checked += total
         failures += issues_found
         reminders += count
+    for issue in violations:
+        print(issue)
     for group in duplicates.values():
         if len(group) > 1 and any(active for _, active, _ in group):
             label = "相同实现" if len({raw for _, _, raw in group}) == 1 else "改名后相似实现"
             print("复核" + label, "、".join(name for name, _, _ in group), "核对语义和权限后再决定是否提取。")
             reminders += 1
-    print(f"检查 {len(sources)} 个文件、{checked} 个函数，超长 {failures} 处，复核提示 {reminders} 处。"
+    print(f"检查 {len(sources)} 个文件、{checked} 个函数，超长 {failures} 处，单次拆分 {len(violations) - failures} 处，复核提示 {reminders} 处。"
           "Java 使用语法树，单一职责和复用需读代码确认。")
-    return int(bool(failures))
+    return int(bool(violations))

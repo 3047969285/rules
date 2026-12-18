@@ -9,7 +9,7 @@ from . import files
 from .verification import is_source, is_test_file, project_root
 from .test_runs import execute, project_id, run_record, source_digest
 
-from .config import config, enabled, log_violation, reviewers
+from .config import cache_dir, config, enabled, log_violation, reviewers
 from . import review_run
 from .review_run import ask_reviewer, extract_json
 
@@ -44,10 +44,6 @@ class TaskError(Exception):
 
 def devdocs_root():
     return os.path.expanduser(os.environ.get("RULEHUB_DEVDOCS") or config().get("devdocs_root") or DEFAULT_ROOT)
-
-
-def cache_dir():
-    return os.environ.get("RULEHUB_CACHE") or os.path.expanduser("~/.cache/rulehub")
 
 
 def root_available():
@@ -124,11 +120,6 @@ def filled(body):
     return bool(body) and PLACEHOLDER not in body
 
 
-def validate_prd(level, text):
-    sec = sections(text)
-    return [f"需求文档缺少或未填写「{h}」" for h in PRD_SECTIONS[level] if not filled(sec.get(h, ""))]
-
-
 def manifest(text):
     entries = []
     for line in sections(text).get("新增与修改文件清单", "").splitlines():
@@ -174,7 +165,8 @@ def validate(level, stage, tpath):
         return []
     text = read(os.path.join(tpath, ARTIFACT[stage]))
     if stage == "prd":
-        return validate_prd(level, text)
+        sec = sections(text)
+        return [f"需求文档缺少或未填写「{h}」" for h in PRD_SECTIONS[level] if not filled(sec.get(h, ""))]
     if stage == "api":
         return validate_api(text)
     if stage == "tests":

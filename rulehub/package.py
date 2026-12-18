@@ -15,8 +15,7 @@ class PackageError(Exception):
     pass
 
 
-def _root_readme():
-    return """# 规则体系安装包\n\n本目录由 rule-hub 从唯一 `.mdc` 规则源生成，按操作系统和工具拆成六个可分发目录：`Mac/`、`Windows/`，各自包含 `codex/`、`Claude/`、`cursor/`。\n\n修改规则请编辑规则源并重新运行 `rulehub package <本目录>`。不要手改本目录；同步时会重新生成受管内容。运行 `rulehub package <本目录> --check` 可检查是否与当前源一致。\n\n每个工具目录内的 `INSTALL.md` 说明目标应用的安装位置。Codex 的 `AGENTS.rulehub.md` 是需合并到现有 `AGENTS.md` 的受管区块；安装时保留区块外的个人指令。Cursor 同时包含项目规则和用户规则粘贴稿。\n\n此包只包含 rule-hub 规则源管理的规则；规则源之外的手写适配文件不会自动进入安装包。\n"""
+ROOT_README = """# 规则体系安装包\n\n本目录由 rule-hub 从唯一 `.mdc` 规则源生成，按操作系统和工具拆成六个可分发目录：`Mac/`、`Windows/`，各自包含 `codex/`、`Claude/`、`cursor/`。\n\n修改规则请编辑规则源并重新运行 `rulehub package <本目录>`。不要手改本目录；同步时会重新生成受管内容。运行 `rulehub package <本目录> --check` 可检查是否与当前源一致。\n\n每个工具目录内的 `INSTALL.md` 说明目标应用的安装位置。Codex 的 `AGENTS.rulehub.md` 是需合并到现有 `AGENTS.md` 的受管区块；安装时保留区块外的个人指令。Cursor 同时包含项目规则和用户规则粘贴稿。\n\n此包只包含 rule-hub 规则源管理的规则；规则源之外的手写适配文件不会自动进入安装包。\n"""
 
 
 def _platform_readme(platform):
@@ -59,7 +58,7 @@ def _install_readme(platform, target):
 
 def build_files(rules, models):
     """每个客户端只渲染、校验一次。两个平台仅安装路径和说明不同。"""
-    files = {"README.md": _root_readme()}
+    files = {"README.md": ROOT_README}
     for platform in PLATFORMS:
         files[f"{platform}/README.md"] = _platform_readme(platform)
     for target, folder in TARGETS:

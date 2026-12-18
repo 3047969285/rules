@@ -31,7 +31,7 @@ def command(args):
     return inspect(args.staged, "--cached")
 
 
-def notice(paths, cwd):
+def notice(paths, cwd, *, violations=None):
     """本地提示不替代命令验收或覆盖已有拦截。缺少有效工作目录时不猜测范围。"""
     if not paths or not isinstance(cwd, str) or not Path(cwd).is_absolute():
         return ""
@@ -56,7 +56,7 @@ def notice(paths, cwd):
         ranges = changes.working_set(git_files)
         output = StringIO()
         with redirect_stdout(output):
-            quality.inspect_sources(sources, ranges)
+            quality.inspect_sources(sources, ranges, violations=violations)
         messages = output.getvalue().splitlines()[:-1]
         if messages:
             return "本轮源码质量提示，请结合业务复核。\n" + "\n".join(messages[:5])[:800]

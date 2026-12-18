@@ -48,11 +48,6 @@ class ImportPlan:
         files.commit(before, after)
 
 
-def make_id(name, text):
-    base = re.sub(r"[^a-z0-9]+", "-", os.path.splitext(name)[0].lstrip(".").lower()).strip("-")
-    return base or "imported-" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
-
-
 def first_title(body):
     for line in body.split("\n"):
         line = line.strip().lstrip("#").strip()
@@ -70,7 +65,10 @@ def prepare_rule(draft, strict):
         meta, body = parse(f.read())
     meta = meta or {}
     body = normalize(body).strip("\n") + "\n"
-    rid = draft.rid or make_id(name, body)
+    rid = draft.rid
+    if not rid:
+        base = re.sub(r"[^a-z0-9]+", "-", os.path.splitext(name)[0].lstrip(".").lower()).strip("-")
+        rid = base or "imported-" + hashlib.sha1(body.encode("utf-8")).hexdigest()[:8]
     if not body.strip():
         raise ImportFailed("规则正文不能为空，已有文件保持不变")
     if strict and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,60}", rid):

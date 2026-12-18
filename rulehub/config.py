@@ -7,6 +7,10 @@ import time
 DEFAULT_REVIEWERS = {"claude": "haiku", "codex": "gpt-6-luna", "cursor": "composer-2.5"}
 
 
+def cache_dir():
+    return os.environ.get("RULEHUB_CACHE") or os.path.expanduser("~/.cache/rulehub")
+
+
 def config_path():
     return os.environ.get("RULEHUB_CONFIG") or os.path.expanduser("~/.config/rulehub/config.json")
 

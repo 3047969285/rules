@@ -40,10 +40,61 @@ def python_loop(parent, child):
     return isinstance(parent, ast.comprehension) and child in parent.ifs
 
 
-def python_structure(node, receiver):
+def python_layout(tree):
+    """形参和实参只折算同组的独占续行。保留注释、空行、默认值表达式和回调内部的行。"""
+    folded, references = set(), Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "__all__" for t in node.targets):
+            references.update(n.value for n in ast.walk(node.value)
+                              if isinstance(n, ast.Constant) and isinstance(n.value, str))
+        if isinstance(node, ast.Name):
+            references[node.id] += 1
+        elif isinstance(node, ast.Attribute):
+            references[node.attr] += 1
+        if isinstance(node, ast.arguments):
+            positional = node.posonlyargs + node.args
+            defaults = [None] * (len(positional) - len(node.defaults)) + node.defaults
+            pairs = list(zip(positional, defaults))
+            if node.vararg:
+                pairs.append((node.vararg, None))
+            pairs.extend(zip(node.kwonlyargs, node.kw_defaults))
+            if node.kwarg:
+                pairs.append((node.kwarg, None))
+        elif isinstance(node, ast.Call):
+            items = sorted(node.args + node.keywords, key=lambda n: (n.lineno, n.col_offset))
+            pairs = [(arg, None) for arg in items]
+        else:
+            continue
+        previous_end = 0
+        for arg, default in pairs:
+            end = (default or arg).end_lineno
+            if previous_end and previous_end < arg.lineno == end:
+                folded.add(arg.lineno)
+            previous_end = end
+    return sorted(folded), references
+
+
+def simple_python(node, statements):
+    """排除改变调用约定、控制流或资源生命周期的函数。"""
+    args = node.args
+    if (isinstance(node, ast.AsyncFunctionDef) or args.defaults or any(args.kw_defaults)
+            or args.kwarg or args.vararg):
+        return False
+    if not all(isinstance(stmt, (ast.Return, ast.Expr, ast.Assign, ast.AnnAssign, ast.AugAssign))
+               for stmt in statements):
+        return False
+    nodes = [element for stmt in statements for element in ast.walk(stmt)]
+    if any(isinstance(n, (ast.Lambda, ast.comprehension, ast.IfExp, ast.Yield, ast.YieldFrom, ast.Await))
+           for n in nodes):
+        return False
+    return sum(isinstance(n, ast.Call) for n in nodes) <= 2
+
+
+def python_structure(node, receiver, scope, module):
     """只归属当前函数。elif 与 if 同层，内层函数单独统计。"""
     count = deepest = 0
     advice, calls = [], []
+    nested = {fn.name for fn in node.body if isinstance(fn, PY_FUNCTIONS)}
     stack = [(node, 0, False)]
     while stack:
         parent, depth, loop = stack.pop()
@@ -61,13 +112,14 @@ def python_structure(node, receiver):
             stack.append((child, level, inside))
             if not isinstance(child, ast.Call):
                 continue
-            if receiver is None and isinstance(child.func, ast.Name):
-                calls.append(child.func.id)
+            if isinstance(child.func, ast.Name):
+                name = child.func.id
+                calls.append((id(node) if name in nested else module, name))
             if not isinstance(child.func, ast.Attribute):
                 continue
             owner = child.func.value
             if receiver and isinstance(owner, ast.Name) and owner.id == receiver:
-                calls.append(child.func.attr)
+                calls.append((scope, child.func.attr))
             if (inside and getattr(owner, "id", getattr(owner, "attr", "")) in {"cursor", "session", "db", "connection"}
                     and child.func.attr in {"execute", "query", "scalar"}):
                 advice.append((child.lineno, "疑似循环查询，核对调用次数和批量读取条件。"))
@@ -159,19 +211,26 @@ def java_structure(owner, clean, start, newlines, loops):
 def fragments(members):
     """只比较同一作用域内可识别的调用。重名或重载方法无法唯一定位，跳过。"""
     declarations = Counter((fn.scope, fn.name) for fn in members)
-    small = {(fn.scope, fn.name) for fn in members if fn.private and fn.end-fn.start < 4
-             and declarations[fn.scope, fn.name] == 1}
-    if len(small) < 3:
-        return set()
-    counts = Counter((fn.scope, name) for fn in members for name in fn.calls)
-    flagged = set()
+    short = {(fn.scope, fn.name): fn for fn in members if fn.private and declarations[fn.scope, fn.name] == 1
+             and (fn.simple or fn.end - fn.start < 4)}
+    if not short:
+        return set(), {}
+    counts = Counter(key for fn in members for key in fn.calls)
+    flagged, inline = set(), {}
     for parent in members:
-        unique = {name for name in parent.calls if name != parent.name
-                  and (parent.scope, name) in small and counts[parent.scope, name] == 1}
+        unique = set()
+        for key in parent.calls:
+            name = key[1]
+            if key == (parent.scope, parent.name) or key not in short or counts[key] != 1:
+                continue
+            helper = short[key]
+            unique.add(name)
+            if helper.simple:
+                inline[key] = parent
         numbered = [n for n in unique if re.fullmatch(r"_*(?:step|part|processPart|stage)_?\d+", n, re.I)]
         if len(numbered) >= 3 or len(unique) >= 5:
             flagged.add((parent.scope, parent.name, parent.start))
-    return flagged
+    return flagged, inline
 
 
 def java_signature(header, clean, body, literals):

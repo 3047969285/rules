@@ -4,7 +4,9 @@ import com.sun.source.tree.DoWhileLoopTree;
 import com.sun.source.tree.EnhancedForLoopTree;
 import com.sun.source.tree.ForLoopTree;
 import com.sun.source.tree.LambdaExpressionTree;
+import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
+import com.sun.source.tree.NewClassTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.tree.WhileLoopTree;
 import com.sun.source.util.JavacTask;
@@ -103,10 +105,41 @@ public final class JavaStructure extends TreeScanner<Void, ClassTree> {
         return super.visitLambdaExpression(lambda, owner);
     }
 
-    /** 标记每轮会执行的区间并保留一次性取数边界 */
+    /**
+     * 记录同组形参和实参可折算的续行
+     * @param arguments 按源码顺序排列的参数节点
+     */
+    private void recordArguments(List<? extends Tree> arguments) {
+        long previousEnd = -1;
+        var lines = unit.getLineMap();
+        for (Tree argument : arguments) {
+            long start = positions.getStartPosition(unit, argument);
+            long end = positions.getEndPosition(unit, argument);
+            if (start < 0 || end <= start) {
+                continue;
+            }
+            // 只折算参数自身占用的行，保留跨行运算、匿名类和回调内部的源码。
+            long first = lines.getLineNumber(start);
+            long last = lines.getLineNumber(end - 1);
+            if (previousEnd > 0 && first > previousEnd && first == last) {
+                emit("argument", argument, "");
+            }
+            previousEnd = last;
+        }
+    }
+
+    /** 识别参数列表和循环中重复执行的区间 */
     @Override
     public Void scan(Tree node, ClassTree owner) {
-        if (node instanceof ForLoopTree loop) {
+        if (node instanceof MethodTree method) {
+            recordArguments(method.getParameters());
+        } else if (node instanceof LambdaExpressionTree lambda) {
+            recordArguments(lambda.getParameters());
+        } else if (node instanceof MethodInvocationTree call) {
+            recordArguments(call.getArguments());
+        } else if (node instanceof NewClassTree creation) {
+            recordArguments(creation.getArguments());
+        } else if (node instanceof ForLoopTree loop) {
             emit("repeat", loop.getCondition(), "");
             for (var update : loop.getUpdate()) {
                 emit("repeat", update, "");
