@@ -179,6 +179,39 @@ class Routing(unittest.TestCase):
             for turn in ("不要", "只修角色打包失败", "游戏暂时不做了", "男主角为什么离开"):
                 self.assertEqual(codex_router.route(turn, tmp), "")
 
+    def test_game_writing_and_local_limits(self):
+        for turn in ("游戏剧情太平了，重写第一章", "给游戏写一段对白", "这游戏改动太小，整个重做",
+                     "只改游戏里的台词，别动人设", "游戏开场看不下去", "改写支线任务的对白"):
+            with self.subTest(turn=turn):
+                hint = codex_router.route(turn)
+                self.assertIn("rs-game-design", hint)
+                self.assertIn("只改", hint)
+        for turn in ("给小说改对白", "游戏剧情接口只修崩溃", "只检查游戏剧情加载报错",
+                     "解释示例 “把游戏剧情大改一下”", "剧情太平了", "改一下，太平了", "撤销游戏改动"):
+            self.assertNotIn("rs-game-design", codex_router.route(turn), turn)
+
+    def test_short_creative_requests_use_the_project_not_the_extension(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            child = root/"lib"/"scene"
+            child.mkdir(parents=True)
+            manifest = root/"pubspec.yaml"
+            for doc in ("dependencies:\n  flutter:\n    sdk: flutter\n", "# flame: 1.0\n",
+                        "name: flame\n", "dependencies:\n  flame_audio: ^2.0\n", "dev_dependencies:\n  flame: ^1\n"):
+                manifest.write_text(doc)
+                self.assertEqual(codex_router.route("剧情很平", str(child)), "")
+            manifest.write_text("dependencies:\n  flame: ^1.2.3\n")
+            for turn in ("剧情很平", "继续", "对白很尬", "推倒重写第一章", "开场没意思", "改一下，太平了"):
+                self.assertIn("rs-game-design", codex_router.route(turn, str(child)), turn)
+            for turn in ("小说剧情太平了", "解释电影的结局", "只修剧情存档的报错", "别改游戏剧情",
+                         "男主角为什么离开", "继续看日志", "继续改付款接口", "统计剧情字数"):
+                self.assertNotIn("rs-game-design", codex_router.route(turn, str(child)), turn)
+            manifest.unlink()
+            (root/"project.godot").touch()
+            self.assertIn("rs-game-design", codex_router.route("继续", str(child)))
+            (child/".git").mkdir()
+            self.assertEqual(codex_router.route("继续", str(child)), "")
+
     def test_ellipsis_is_contextual_not_a_new_action(self):
         for turn in ("格式也换", "你连日期都改了", "签名也删了啊", "Java 配置也改了", "其余继续"):
             self.assertEqual(codex_router.route(turn), codex_router.CONTEXT_HINT)

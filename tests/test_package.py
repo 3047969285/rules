@@ -119,6 +119,8 @@ class PackageTests(Base):
         self.assertFalse(issues)
         games = [rule for rule in rules if rule.id == "game-design"]
         self.assertEqual([rule.kind for rule in games], ["ondemand"])
+        for term in ("推倒重写", "人物", "对白", "后果", "可玩"):
+            self.assertIn(term, games[0].body)
         code, _, err = run("--source", str(source), "package", self.out)
         self.assertEqual(code, 0, err)
         routes = {
@@ -131,6 +133,8 @@ class PackageTests(Base):
                 with self.subTest(platform=platform, client=client):
                     guide = self.read(platform, client, entry)
                     self.assertIn("rs-game-design", guide)
+                    self.assertIn("开放式创作默认大改", guide)
+                    self.assertIn("只改", guide)
                     self.assertNotIn(games[0].body, guide)
                     self.assertIn(games[0].body, self.read(platform, client, detail))
 

@@ -59,10 +59,16 @@ def routing_text(prompt):
     return DISOWNED.sub(" ", plain).strip()
 
 
+STORY = r"(?:剧情|情节|主线|支线|剧本|故事|对白|对话|台词|旁白|叙事|过场|开场|结局|人设|人物弧光)"
 GAME = re.compile(r"(?:做|创作|制作|设计|重做|续做|开发|评审|试玩|优化|改进|继续).{0,8}游戏|"
-                  r"游戏.{0,12}(?:不好玩|手感|玩法|画面|关卡|美术|体验|提示词|太丑|操作|战斗|立绘|角色)|"
-                  r"二段跳.{0,10}(?:翅膀|手感|动作|特效|高度)|"
+                  rf"游戏.{{0,14}}(?:不好玩|手感|玩法|画面|关卡|美术|体验|提示词|太丑|操作|战斗|立绘|角色|{STORY}|"
+                  r"大改|推倒重来|重做|改动.{0,4}(?:小|少)|变化不大)|"
+                  rf"(?:关卡|主线任务|支线任务).{{0,8}}{STORY}|二段跳.{{0,10}}(?:翅膀|手感|动作|特效|高度)|"
                   r"(?:关卡|玩法|游戏).{0,8}(?:没意思|不好玩|太重复)|(?:改|设计|制作|重做).{0,5}关卡")
+GAME_WRITING = re.compile(
+    rf"(?:改|重写|重做|润色|写|设计|评审|调整|推翻|重构).{{0,10}}(?:{STORY}|第.{{1,4}}[章节幕])|"
+    rf"{STORY}.{{0,14}}(?:改|重写|重做|没意思|写得|不好|假|尬|烂|垃圾|太平|很平|平淡|无聊|看不下去|不自然|没变化)|"
+    r"^(?:继续[，, ]*)?(?:改一下[，, ]*)?(?:太平了|没什么变化|改动太小了?|推倒重来|整个重做)[啊昂吧！!。 ]*$")
 TECHNICAL = re.compile(r"(?:只|仅|单纯|修复|排查|修).{0,12}(?:崩溃|打包|编译|报错|接口|闪退|安装|启动失败)|"
                        r"(?:讨论|评价|分析).{0,6}(?:别人|他人)的游戏|(?:别|不(?:要|用)?)(?:再)?(?:改|做|设计|调整)游戏")
 GAME_ART = re.compile(r"(?:女主|男主|主角|角色|立绘).{0,32}(?:高清|重绘|重画|重新绘制|画风|造型|穿搭|搭配|换人)|"
@@ -75,20 +81,49 @@ CONTEXT_HINT = ("按前文分清纠错和追加。指出误改就恢复原限制
 FOLLOW_UP = re.compile(r"(?:继续|接着做|往下做|继续做)[啊昂吧呀呢！!。 ]*")
 
 
+def game_project(cwd):
+    """短句只在游戏工程补提示。向上查找在最近的项目边界停止，不保存对话。"""
+    if not isinstance(cwd, str) or not cwd:
+        return False
+    try:
+        start = Path(cwd).resolve()
+        for base in (start, *start.parents):
+            if ((base/"project.godot").is_file() or (base/"ProjectSettings/ProjectVersion.txt").is_file()
+                    or any(path.is_file() for path in base.glob("*.uproject"))):
+                return True
+            manifest = base/"pubspec.yaml"
+            if manifest.is_file():
+                if manifest.is_symlink() or manifest.stat().st_size > 131072:
+                    return False
+                deps = False
+                for line in manifest.read_text(encoding="utf-8-sig").splitlines():
+                    if not line.strip() or line.lstrip().startswith("#"):
+                        continue
+                    if not line[0].isspace():
+                        deps = bool(re.fullmatch(r"dependencies:\s*(?:#.*)?", line))
+                        indent = None
+                    elif deps:
+                        depth = len(line) - len(line.lstrip())
+                        if indent is None:
+                            indent = depth
+                        if depth == indent and re.match(r"\s+flame\s*:", line):
+                            return True
+                return False
+            if (base/".git").exists():
+                break
+    except (OSError, UnicodeError, ValueError, RuntimeError):
+        return False
+    return False
+
+
 def game_request(text, cwd=None):
     clauses = re.split(r"[，,。；;\n]", text)
     if any(GAME.search(part) and not TECHNICAL.search(part) for part in clauses):
         return True
-    if TECHNICAL.search(text):
+    if TECHNICAL.search(text) or re.search(r"小说|影视|电影|电视剧|漫画|(?:统计|翻译).{0,8}(?:剧情|字数)", text):
         return False
-    if not isinstance(cwd, str) or not cwd or not (FOLLOW_UP.fullmatch(text) or GAME_ART.search(text)):
-        return False
-    try:
-        base = Path(cwd)
-        return ((base/"project.godot").is_file() or (base/"ProjectSettings/ProjectVersion.txt").is_file()
-                or any(base.glob("*.uproject")))
-    except (OSError, ValueError):
-        return False
+    contextual = FOLLOW_UP.fullmatch(text) or GAME_ART.search(text) or GAME_WRITING.search(text)
+    return bool(contextual and game_project(cwd))
 
 
 def route(prompt, cwd=None):
@@ -120,7 +155,7 @@ def hint_for(text, cwd=None):
         return CONTEXT_HINT
     if not JAVA.search(text):
         if game_request(text, cwd):
-            return '若当前任务是游戏创作或评审，按 rs-game-design 延续已确认目标，先验证可玩片段。保留只读与范围限制。'
+            return '游戏创作或评审读 rs-game-design。开放式创作默认大改，明确只改一处就限定在该处。保留指定内容与只读限制。'
         return ''
     # Domain recognition alone is never authorization. Keep constraints in the original prompt.
     text, limits = LIMIT.subn(" ",text)

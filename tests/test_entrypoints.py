@@ -208,11 +208,14 @@ class Delivery(cli.HookRunner, unittest.TestCase):
             Path(name, "project.godot").touch()
             for turn in (role, "男主和队友的造型要搭配", "二段跳调整动作", "我的主角"):
                 self.assertIn("rs-game-design", hint(turn), turn)
+            for turn in ("重写第一章", "人物对白太假了", "改一下，太平了"):
+                self.assertIn("rs-game-design", hint(turn), turn)
             for turn in ("不要", "别再做游戏了", "解释小说里女主角的性格", "只修游戏角色加载崩溃"):
                 self.assertNotIn("rs-game-design", hint(turn), turn)
 
     def test_game_and_non_requests(self):
-        for msg in ("继续做游戏，主角手感太差","帮我写一段游戏提示词","游戏画面太丑"):
+        for msg in ("继续做游戏，主角手感太差","帮我写一段游戏提示词","游戏画面太丑",
+                    "游戏剧情太水了", "游戏改动太小，整个重做"):
             self.assertIn("rs-game-design",self.call("rule_router.py",{"prompt":msg}))
         for msg in ("排查骚扰拦截逻辑","解释示例 “帮我修改 Java 接口”","解释 Java 实现，不改代码",
                     "只修游戏打包崩溃","继续"):
