@@ -179,6 +179,32 @@ class Routing(unittest.TestCase):
             for turn in ("不要", "只修角色打包失败", "游戏暂时不做了", "男主角为什么离开"):
                 self.assertEqual(codex_router.route(turn, tmp), "")
 
+    def test_reference_modeling_preserves_the_users_scope(self):
+        for turn in ("按这张图建模", "用照片做个三维道具", "照图做 3D 模型", "给你一张图，帮我做建模",
+                     "对照三视图用 Blender 建模", "把这张图片做成可旋转的模型", "参考图和模型差距很大，继续优化",
+                     "模型对照原图只改壶嘴", "只分析模型和原图哪里不像，不要修改", "游戏角色照参考图重新建模",
+                     "按图还原成 GLB", "只改 Blender 模型的轮廓", "把道具建模，按我发的图来",
+                     "别换人，照着我的图建模", "按这个图做一个模型", "对照我给的图片做建模",
+                     "这个图，做 建模", "用这张图生成模型", "按图做个3D", "图生3D", "根据图建模",
+                     "把图里的角色做成三维", "照图建模，保留骨骼数据", "模型和原图哪里不一样"):
+            with self.subTest(turn=turn):
+                hint = codex_router.route(turn)
+                self.assertIn("game-reference-modeling", hint)
+                self.assertIn("rs-game-design", hint)
+                self.assertIn("只读", hint)
+                self.assertNotIn("默认大改", hint)
+        for turn in ("数据建模", "用图片训练分类模型", "按图建模数据库", "看图解释数学建模",
+                     "根据图片设计数据模型", "模型换成另一个", "把这张图画成三视图", "按图画个头像",
+                     "别按原图建模，写故事", "只修 GLB 导入崩溃", "按图建模只是例子，先别做",
+                     "解释示例 “按图建模”", "继续", "用游戏模型做数据分析", "只修三维模型加载报错",
+                     "这张图是 GLB 报错信息，怎么修复", "机器学习，基于参考图片建模型",
+                     "帮我按流程图做业务建模", "这是 Blender 的报错截图", "根据图片训练模型"):
+            with self.subTest(turn=turn):
+                self.assertNotIn("game-reference-modeling", codex_router.route(turn))
+        self.assertIn("规则维护", codex_router.route("把按图建模的要求写进通用规则"))
+        for turn in ("建模", "给我做 建模", "帮我建个模"):
+            self.assertIn("若是", codex_router.route(turn))
+
     def test_game_writing_and_local_limits(self):
         for turn in ("游戏剧情太平了，重写第一章", "给游戏写一段对白", "这游戏改动太小，整个重做",
                      "只改游戏里的台词，别动人设", "游戏开场看不下去", "改写支线任务的对白"):

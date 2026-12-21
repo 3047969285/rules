@@ -213,6 +213,15 @@ class Delivery(cli.HookRunner, unittest.TestCase):
             for turn in ("不要", "别再做游戏了", "解释小说里女主角的性格", "只修游戏角色加载崩溃"):
                 self.assertNotIn("rs-game-design", hint(turn), turn)
 
+    def test_reference_modeling_uses_the_shared_router(self):
+        for turn in ("按这张图建模", "按照片做三维模型，只改车轮", "只评审原图和模型的差异"):
+            with self.subTest(turn=turn):
+                hint = self.call("rule_router.py", {"prompt": turn})
+                self.assertIn("game-reference-modeling", hint)
+                self.assertIn("只读", hint)
+        for turn in ("图像分类模型训练", "按原图画插画", "不要建模，先写游戏剧情"):
+            self.assertNotIn("game-reference-modeling", self.call("rule_router.py", {"prompt": turn}))
+
     def test_game_and_non_requests(self):
         for msg in ("继续做游戏，主角手感太差","帮我写一段游戏提示词","游戏画面太丑",
                     "游戏剧情太水了", "游戏改动太小，整个重做"):

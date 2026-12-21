@@ -135,6 +135,9 @@ class PackageTests(Base):
                     self.assertIn("rs-game-design", guide)
                     self.assertIn("开放式创作默认大改", guide)
                     self.assertIn("只改", guide)
+                    self.assertIn("优先解决最影响效果的差距", guide)
+                    self.assertIn("game-reference-modeling", guide)
+                    self.assertIn("同角度渲染", games[0].body)
                     self.assertNotIn(games[0].body, guide)
                     self.assertIn(games[0].body, self.read(platform, client, detail))
 

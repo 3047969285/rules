@@ -73,6 +73,17 @@ TECHNICAL = re.compile(r"(?:只|仅|单纯|修复|排查|修).{0,12}(?:崩溃|�
                        r"(?:讨论|评价|分析).{0,6}(?:别人|他人)的游戏|(?:别|不(?:要|用)?)(?:再)?(?:改|做|设计|调整)游戏")
 GAME_ART = re.compile(r"(?:女主|男主|主角|角色|立绘).{0,32}(?:高清|重绘|重画|重新绘制|画风|造型|穿搭|搭配|换人)|"
                       r"(?:重绘|重画|高清).{0,12}(?:主角|角色|立绘)|^(?:我的)?(?:女主角|男主角|主角|立绘)$")
+# 参考图约束外观。只提示专项核对，不把复刻任务当成开放创作。
+REFERENCE = re.compile(r"原图|参考图|三视图|图片|实拍|照片|效果图|[正侧背]视图|张图|[这那]个图|图[里中]|图生|"
+                       r"(?:按|照|看|这|那|根据|发的|给的|画的|附|对比|对照)(?:照|着)?(?:我的|这个|那个)?图")
+SHAPE = re.compile(r"建模|建个模|三维|(?<![a-z0-9])3d(?![a-z0-9])|(?:可旋转|立体)(?:的)?模型|"
+                   r"(?<![a-z])(?:blender|glb|gltf|fbx|blend)(?![a-z])", re.I)
+MODEL_EXCLUDE = re.compile(r"数据库|数据(?:模型|分析|挖掘)|(?:数学|统计|领域|业务|数据|算法)建模|"
+                           r"机器学习|分类模型|大语言模型|大模型|训练|推理模型|报错|崩溃|"
+                           r"(?:别|不要|不用|取消|停止|暂停|无需)[^，,。！？\n]{0,10}(?:建模|做模型)|"
+                           r"(?:只是|仅为|仅是)(?:例子|示例)|(?:导入|导出|加载).{0,8}(?:异常|失败)")
+MODEL_HINT = ("参考图建模查 game-reference-modeling，缺少时按 rs-game-design 或 game-design.mdc。"
+              "按原图还原，保留指定特征和只读限制。受托制作时同机位看成品，主要差距仍能修就继续。")
 # A fragment like "日期也改了" can report an unwanted change or extend a request.
 ELLIPSIS = re.compile(r"[^，。！？!?\n]{1,14}(?:也|都)(?:给我|给|被)?(?:改|换|删|变|动|去掉|取消|拿掉|没了)"
                       r"(?:掉了?|了|啦|啊|呀|呢|吧)?[啊昂吧呀呢。！？!? ]*")
@@ -116,6 +127,21 @@ def game_project(cwd):
     return False
 
 
+def modeling_hint(text):
+    """附件不会随提示文本传入。单说建模时只提醒结合会话判断，不能假设已给图。"""
+    if MODEL_EXCLUDE.search(text) or TECHNICAL.search(text):
+        return ""
+    if re.fullmatch(r"(?:请|继续)?(?:帮我|给我)?\s*(?:做(?:一下|个)?)?\s*建个?模[吧啊昂。！! ]*", text):
+        return "先结合附件和前文判断，若是" + MODEL_HINT
+    shape = SHAPE.search(text)
+    if REFERENCE.search(text):
+        if shape or ("模型" in text and re.search(r"还原|生成|对[照比]|比对|差[距异]|不像|不一样|像不像|调整|[改修做]", text)):
+            return MODEL_HINT
+    elif shape and re.search(r"轮廓|比例|外观|造型|不像|穿模|面部|五官|头身比|贴合|精修|校准", text):
+        return MODEL_HINT
+    return ""
+
+
 def game_request(text, cwd=None):
     clauses = re.split(r"[，,。；;\n]", text)
     if any(GAME.search(part) and not TECHNICAL.search(part) for part in clauses):
@@ -154,6 +180,9 @@ def hint_for(text, cwd=None):
     if ELLIPSIS.fullmatch(text) or text.rstrip("。！! ") in ("其余继续", "其他照旧", "其他的继续"):
         return CONTEXT_HINT
     if not JAVA.search(text):
+        model = modeling_hint(text)
+        if model:
+            return model
         if game_request(text, cwd):
             return '游戏创作或评审读 rs-game-design。开放式创作默认大改，明确只改一处就限定在该处。保留指定内容与只读限制。'
         return ''
