@@ -9,7 +9,7 @@ from _cfg import SHELLS, changes, enabled, in_scope, log_violation, shell_patch,
 from _codex import attempts, unwrap_call, unwrap_output
 from _turn import reconcile, timestamp, turn_start
 
-from rulehub.verification import build_project, is_source, project_root
+from rulehub.verification import EDIT_TOOLS, build_project, is_source, project_root
 
 SYNTHETIC = ("Stop hook feedback", "<system-reminder>", "[Request interrupted", "<hook_prompt ")
 
@@ -229,9 +229,15 @@ class Turn:
         if name in SHELLS:
             name = "Bash"
             inp = {"command": inp.get("command", inp.get("cmd", "")), "workdir": base}
-        elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and isinstance(inp.get("file_path"), str):
+        elif name in EDIT_TOOLS and isinstance(inp.get("file_path"), str):
             inp = {"file_path": os.path.join(base or "", inp["file_path"])}
         self.uses.append(dict(name=name, id=uid, input=inp))
+
+    def confirmed(self):
+        """编译单独要求明确成功。其他检查兼容未标 is_error 的 Claude 结果。"""
+        succeeded = {uid for uid, ok in self.status.items() if ok or (ok is None and uid in self.returned)}
+        uses = [u for u in self.uses if u["name"] not in EDIT_TOOLS or u["id"] in succeeded]
+        return uses, succeeded
 
     def pending(self):
         required = {}
@@ -254,7 +260,7 @@ class Turn:
         return any(required.values())
 
 
-def read_turn(path, cwd):
+def read_turn(path, cwd, *, review=False):
     """读取一次记录。系统提示和工具结果均不能重置用户轮次。"""
     current = Turn(cwd)
     with open(path, "rb") as stream:
@@ -269,11 +275,12 @@ def read_turn(path, cwd):
             prompt = user_prompt(entry, item)
             if prompt is not None:
                 current = Turn(current.cwd, timestamp(entry) or current.started)
-                current.prompt = prompt
-            elif event == "message" and item.get("role") == "assistant" and item.get("phase") != "commentary":
+                if review:
+                    current.prompt = prompt
+            elif review and event == "message" and item.get("role") == "assistant" and item.get("phase") != "commentary":
                 current.final = text_of(item.get("content"))
             content = obj(entry.get("message")).get("content")
-            if kind == "assistant":
+            if review and kind == "assistant":
                 current.final = text_of(content).strip() or current.final
             blocks = [item] if kind in ("event_msg","response_item") else content
             for block in blocks if isinstance(blocks,list) else []:

@@ -16,7 +16,7 @@
 
 游戏创作、续做和体验评审按需读取[游戏创作与试玩](rules-source/03-架构与技术说明/game-design.mdc)。开放式创作默认大改，可以重写剧情。保留用户指定内容，先验证可玩片段，再完成本轮范围。见[体验验收情境](docs/PRD.md#游戏创作的体验验收)。
 
-`rulehub --version` 查看工具版本。4.19.0 支持无图三维资产制作、工具选择和批量复用，保留参考图还原与只读边界。常驻分册直接生成 V4 入口，插件清单仍为 0.10.1。判断安装状态请核对实际文件和客户端 Hook。
+用 `rulehub --version` 查看工具版本。4.20.0 移除按回复措辞拦截和逐条裁决。结束时仍核对实际源码与 Java 构建。插件清单版本保持 0.10.1，安装状态以客户端启用、信任和实际事件为准。
 
 低风险且有相关用例的单模块小改可以选用 `rulehub task new --level 小 --brief --name 名称 --reason 理由`。登记验证结果并完成一次本地终审即可。接口、SQL 行为、事务、跨模块等仍走标准流程。见[命令说明](docs/API.md)。
 
@@ -53,7 +53,7 @@ CODEX_HOME="$sandbox/.codex" ./codex-profile/验收Codex规则.command
 ## 使用与升级
 
 - 先阅读 [需求说明](docs/PRD.md) 和 [命令与格式](docs/API.md)。配置个人规则源后运行 `rulehub sync --dry-run`，核对范围再执行 `rulehub sync` 和 `rulehub check`。Claude Code 可先用 `claude plugin marketplace add <本目录>` 注册，再执行 `claude plugin install rule-hub@rule-hub`。
-- 会话同步、提示路由、Java 检查、密钥检查、阶段检查、编译与证据核验由客户端按事件触发。验证客户端启用、信任和匹配情况后再判断实际覆盖范围。默认本地复核，外部复核需要单次明确授权。
+- 会话同步、提示路由、Java 检查、密钥检查、阶段检查、编译与源码质量检查由客户端按事件触发。验证客户端启用、信任和匹配情况后再判断实际覆盖范围。默认本地复核，外部复核需要单次明确授权。
 - V4 只接管已核验的受管区和路由，保留用户自己的前后文。同步同版规则后运行 `codex-profile/启用Codex分层规则.command`，在 Codex 设置中核对本地 V4 路由，只保留一个提示路由，复查其他检查项。新开会话后运行 `codex-profile/检查Codex规则.command`。运行 `codex-profile/恢复原始规则.command` 可切回完整入口。分册发生变化时先复核规则和摘要。
 - `rulehub package <输出目录>` 生成 Mac、Windows 两个平台各三套规则包。输出目录须在规则源之外，支持 `--check` 和 `--dry-run`。Windows 个人仓库另有 PowerShell 同步入口。
 - 个人非工作项目通过规定验证和保密检查后，按用户授权只推送本次变更，核对远端后再清理已确认被替代的旧件。工作项目不自动推送。此约定用于任务交付，不会遍历或发布其他仓库。

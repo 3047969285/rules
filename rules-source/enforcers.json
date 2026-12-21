@@ -63,8 +63,7 @@
   "craft-excellence": {
     "hooks": [
       "stop_gate: Java 编译",
-      "evidence_gate(结束前): 区分定向与全套测试声明，核对工程、执行范围、退出状态、结果和数量",
-      "rule_review(仅本轮获授权后外部复核): 声称完成是否有对应验证",
+      "rule_review(仅本轮获授权后外部复核): 对照工程、范围、退出状态和实测数量复核结论",
       "rulehub quality: 函数长度、分支、类和形参规模。Java 与 Python 对照指定目录的相似实现，拦截可确认的单次短函数，提示转发链、零碎拆分与循环数据访问",
       "evidence_gate(结束检查): 成功编辑且位于当前目录内的支持源码，拦截折算后超出 60 行的函数和明确的单次短函数，其余结构问题提示复核",
       "rulehub preflight、git-check: 分别确认暂存或指定提交版本的代码质量与保密范围"
@@ -73,7 +72,6 @@
   },
   "code-first-facts": {
     "hooks": [
-      "evidence_gate(结束前): 声称验证或完成必须有本轮工具证据",
       "rule_review(仅本轮获授权后外部复核): 结论是否有证据支撑"
     ],
     "manual": "读到什么再判断属认知纪律 只能抽查"
@@ -152,9 +150,9 @@
   },
   "experiment": {
     "hooks": [
-      "rulehub experiment: 试运行期间钩子只记日志不拦截；report 按裁决算精度并给转正或下线建议"
+      "rulehub experiment: 按需试运行，相关检查只记日志，report 汇总触发次数"
     ],
-    "manual": "提出假设、记录裁决、决定转正靠自觉"
+    "manual": "用真实正反例核实检查效果，按需恢复拦截"
   },
   "rule-maintenance": {
     "hooks": [

@@ -7,7 +7,6 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from rulehub import experiment  # noqa: E402
 from test_rulehub import Base, HookRunner, run, write  # noqa: E402
 
 BAD_JAVA = "public class A {\n    public void f() {\n        Pattern p = Pattern.compile(\"a\");\n    }\n}\n"
@@ -143,105 +142,40 @@ class ExperimentCommandTests(Base):
         self.assertEqual(self.exp("start", "core-always")[0], 0)
         self.assertTrue(os.path.exists(self.cfg))
 
-    def test_verdict_validates_and_is_recorded_without_counting_as_a_trigger(self):
-        self.assertEqual(self.exp("verdict", "core-always", "rejected", "--note", "举例不是声称")[0], 0)
-        self.assertIn("没有这条规则", self.exp("verdict", "nope", "upheld")[2])
-        code, out, _ = self.exp("report")
-        self.assertEqual(code, 0)
-        self.assertIn("触发 0  采纳 0  驳回 1", out)
-
-    def test_report_counts_precision_and_gives_advice_only_for_trial_rules(self):
-        self.exp("start", "core-always")
-        start = self.config()["experimental"]["core-always"]
-        rows = [row("core-always", t=start - 100)] * 5 + [row("core-always", t=start + 1)] * 10
-        rows += [row("core-always", "verdict", start + 2, "upheld")] * 5 + [row("core-always", "verdict", start + 2, "rejected: x")]
-        rows += [row("java-scoped")] * 3 + [row("java-scoped", "verdict", detail="rejected")] * 5
-        write(self.log, "".join(json.dumps(r) + "\n" for r in rows))
-        code, out, _ = self.exp("report")
-        self.assertEqual(code, 0)
-        self.assertIn("试运行  core-always  触发 10  采纳 5  驳回 1  待裁决 4  精度 83%  → 可转正", out)
-        line = next(l for l in out.splitlines() if "java-scoped" in l)
-        self.assertIn("正式", line)
-        self.assertNotIn("→", line)
-
-    def test_report_with_nothing_recorded(self):
+    def test_trial_report_counts_real_events_and_keeps_old_log(self):
         self.assertIn("还没有记录", self.exp("report")[1])
+        self.exp("start", "core-always")
+        self.assertIn("试运行  core-always  触发 0", self.exp("report")[1])
+        start = self.config()["experimental"]["core-always"]
+        rows = [row("core-always", t=start-1), row("core-always", t=start),
+                row("core-always", hook="verdict", detail="rejected"), row("java-scoped")]
+        original = "".join(json.dumps(item)+"\n" for item in rows)
+        write(self.log, original)
+        code, out, _ = self.exp("report")
+        self.assertEqual(code, 0)
+        self.assertIn("试运行  core-always  触发 1", out)
+        self.assertIn("正式  java-scoped  触发 1", out)
+        self.assertNotIn("裁决", out)
+        self.assertNotIn("精度", out)
+        self.assertNotIn("verdict", run("--source", self.src, "violations")[1])
+        with self.assertRaises(SystemExit) as error:
+            self.exp("verdict", "core-always", "upheld")
+        self.assertEqual(error.exception.code, 2)
+        with open(self.log, encoding="utf-8") as stream:
+            self.assertEqual(stream.read(), original)
 
 
-class LoopTests(HookRunner, unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.stamp = os.path.join(self.tmp.name, "stamp")
-
-    def rows_for(self, rule, upheld, rejected, triggers):
-        t = time.time()
-        return ([row(rule, t=t + 1)] * triggers + [row(rule, "verdict", t + 2, "upheld")] * upheld
-                + [row(rule, "verdict", t + 2, "rejected")] * rejected), {rule: t}
-
-    def test_notice_fires_only_when_data_is_decisive_and_at_most_once_a_day(self):
-        rows, trials = self.rows_for("r", 5, 0, 10)
-        text = experiment.notice(rows, trials, self.stamp)
-        self.assertIn("r：可转正", text)
-        self.assertIn("请向用户说明", text)
-        self.assertEqual(experiment.notice(rows, trials, self.stamp), "")
-        later = time.time() + experiment.NOTICE_INTERVAL + 1
-        self.assertIn("可转正", experiment.notice(rows, trials, self.stamp, now=later))
-
-    def test_notice_says_retire_for_low_precision_and_stays_silent_when_undecided(self):
-        rows, trials = self.rows_for("r", 1, 4, 12)
-        self.assertIn("r：建议下线或改写", experiment.notice(rows, trials, self.stamp))
-        os.remove(self.stamp)
-        rows, trials = self.rows_for("r", 1, 1, 12)
-        self.assertEqual(experiment.notice(rows, trials, self.stamp), "")
-        self.assertFalse(os.path.exists(self.stamp))
-
-    def test_notice_never_reports_formal_rules_or_breaks_on_bad_stamp(self):
-        rows, _ = self.rows_for("r", 5, 0, 10)
-        self.assertEqual(experiment.notice(rows, {}, self.stamp), "")
-        write(self.stamp, "不是数字")
-        rows, trials = self.rows_for("r", 5, 0, 10)
-        self.assertIn("可转正", experiment.notice(rows, trials, self.stamp))
-
-    def test_router_adds_the_notice_for_a_decisive_trial_rule(self):
-        rows, trials = self.rows_for("java-05-code-style", 5, 0, 10)
-        log = os.path.join(self.tmp.name, "v.jsonl")
-        write(log, "".join(json.dumps(r) + "\n" for r in rows))
-        cfg = os.path.join(self.tmp.name, "c.json")
-        write(cfg, json.dumps({"experimental": trials}))
-        env = {"RULEHUB_VIOLATIONS": log, "RULEHUB_CACHE": self.tmp.name}
-        first = self.call("rule_router.py", {"prompt": "你好"}, cfg, env)
-        self.assertIn("规则试运行", first)
-        self.assertIn("java-05-code-style：可转正", first)
-        self.assertNotIn("规则试运行", self.call("rule_router.py", {"prompt": "你好"}, cfg, env))
-
-
-class ExperimentLogicTests(unittest.TestCase):
-    def stat(self, triggers, upheld, rejected, trial=True):
-        s = {"triggers": triggers, "upheld": upheld, "rejected": rejected, "trial": trial}
-        s["precision"] = upheld / (upheld + rejected) if upheld + rejected else None
-        return s
-
-    def test_advice_thresholds(self):
-        a = experiment.advice
-        self.assertEqual(a(self.stat(50, 0, 0)), "继续观察")
-        self.assertEqual(a(self.stat(50, 2, 2)), "继续观察")
-        self.assertEqual(a(self.stat(9, 5, 0)), "继续观察")
-        self.assertEqual(a(self.stat(10, 5, 0)), "可转正")
-        self.assertEqual(a(self.stat(10, 4, 1)), "可转正")
-        self.assertEqual(a(self.stat(10, 3, 2)), "继续观察")
-        self.assertEqual(a(self.stat(10, 2, 3)), "建议下线或改写")
-        self.assertEqual(a(self.stat(50, 5, 0, trial=False)), "")
-
-    def test_malformed_verdict_detail_is_ignored(self):
-        now = time.time()
-        stats = experiment.report([row("r", "verdict", now, "乱写"), row("r", "verdict", now, "")], {})
-        self.assertEqual((stats["r"]["upheld"], stats["r"]["rejected"], stats["r"]["triggers"]), (0, 0, 0))
-
-    def test_trial_rule_without_records_still_appears(self):
-        stats = experiment.report([], {"r": time.time()})
-        self.assertEqual(stats["r"]["advice"], "继续观察")
-
-
-if __name__ == "__main__":
-    unittest.main()
+class RouterTests(HookRunner, unittest.TestCase):
+    def test_old_trial_data_does_not_prompt_or_write_a_stamp(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = os.path.join(root, "config.json")
+            log = os.path.join(root, "v.jsonl")
+            write(config, json.dumps({"experimental": {"core": 1}}))
+            rows = [row("core"), row("core", hook="verdict", detail="upheld")]*12
+            write(log, "".join(json.dumps(item)+"\n" for item in rows))
+            env = {"RULEHUB_VIOLATIONS": log, "RULEHUB_CACHE": root}
+            for text in ("继续", "报告里说测试通过了，是什么意思？"):
+                message = self.call("rule_router.py", {"prompt": text}, config, env)
+                self.assertIn("additionalContext", message)
+                self.assertNotIn("试运行", message)
+            self.assertFalse(os.path.exists(os.path.join(root, "experiment_notice")))

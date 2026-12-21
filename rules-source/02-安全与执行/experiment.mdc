@@ -5,9 +5,7 @@ alwaysApply: false
 
 # 机器检查试运行
 
-仅在新增或调整机器检查时使用。依据触发次数和误报等可测数据判断。主观风格由用户判断。涉及安全保护的规则只在用户明确要求时短期试验，并说明暂停的保护。
+仅在调整机器检查时按需使用。用真实的正反例验证误报和漏检，触发次数只供排查。涉及安全保护时须经用户明确授权，并说明暂停的保护与期限。
 
-- `rulehub experiment start <规则id>` 让该项只记日志，不提醒、不拦截。其他检查不受影响。
-- 按证据裁决复核或闸门意见，执行 `rulehub experiment verdict <规则id> upheld|rejected --note "一句话理由"`。属实记 upheld，误报记 rejected。
-- `rulehub experiment report` 查看触发、裁决、待裁决与精度。会话提示每天最多一次。精度仅反映已裁决样本，不能为转正放宽依据。
-- 触发至少 10 次、裁决至少 5 次且精度至少 80% 时可建议转正，用户确认后用 `rulehub experiment stop <规则id>` 恢复拦截。低于 50% 建议下线或改写，由用户决定。数据不足继续观察，改写后重新试验。
+- `rulehub experiment start <规则id>` 让该项支持试运行的检查只记日志。其他检查不变。
+- 需要时用 `rulehub experiment report` 看触发次数，确认恢复后用 `rulehub experiment stop <规则id>` 结束试运行。

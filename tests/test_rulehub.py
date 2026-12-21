@@ -875,159 +875,34 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         os.chmod(path, 0o755)
         return {"RULEHUB_REVIEWER_CMD": path, "RULEHUB_REVIEW_TURN": "test-turn"}
 
-    def test_claim_without_any_tool_is_blocked(self):
-        got = self.gate([U("验证过了吗"), SAY("已验证通过")])
-        self.assertEqual(got["decision"], "block")
-        self.assertIn("没有调用任何工具", got["reason"])
-        self.assertIsNone(self.gate([U("你好"), SAY("你好呀")]))
+    def test_final_text_alone_never_blocks_or_logs(self):
+        log = os.path.join(self.tmp.name, "violations.jsonl")
+        for text in ("智能体说自己已经测试通过了，但规则系统没有找到能够证明这一结论的完整测试记录。",
+                     "没有跑测试，不能说测试通过。", "已完成", "已修复，验证通过", "272 tests passed",
+                     "主工程 387 项测试通过", "| 全套测试 | ✅ 272 项通过 |"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.gate([U("这个是啥意思"), SAY(text)], env={"RULEHUB_VIOLATIONS": log}))
+        self.assertFalse(os.path.exists(log))
 
-    def test_plans_and_negations_are_not_claims_but_real_claims_are(self):
-        for ok in ("接下来我会用新会话实测一下", "还没有实测", "未验证通过，需要再看", "没有全部通过", "我准备跑通它"):
-            self.assertIsNone(self.gate([U("x"), SAY(ok)]), ok)
-        for bad in ("已实测通过", "实测结果正常", "验证通过了", "测试全部通过", "已完成"):
-            self.assertEqual(self.gate([U("x"), SAY(bad)])["decision"], "block", bad)
+    def test_edit_does_not_turn_text_into_a_test_requirement(self):
+        calls = [U("调参数"), USE("1", "Edit", file_path=self.code), RES("1")]
+        self.assertIsNone(self.gate(calls + [SAY("已完成")]))
+        for output in ("", "2 passed", "2 passed, 3 skipped", "FAILED"):
+            turn = calls + [USE("2", "Bash", command="pytest -k fee"), RES("2", output), SAY("测试已通过")]
+            self.assertIsNone(self.gate(turn))
 
-    def test_edit_then_claim_needs_a_command_after_the_edit(self):
-        edit = [U("改一下"), USE("1", "Write", file_path=self.code), RES("1")]
-        got = self.gate(edit + [SAY("改好了，测试通过")])
-        self.assertIn("没有运行任何命令", got["reason"])
-        self.assertIsNone(self.gate(edit + [SAY("改好了")]))
-
-    def test_project_with_tests_needs_a_test_command(self):
-        base = [U("改"), USE("1", "Edit", file_path=self.code), RES("1"), USE("2", "Bash", command="ls"), RES("2")]
-        got = self.gate(base + [SAY("全部通过")])
-        self.assertIn("有测试", got["reason"])
-        ok = [U("改"), USE("1", "Edit", file_path=self.code), RES("1"),
-              USE("2", "Bash", command="python3 -m unittest discover"), RES("2", "Ran 2 tests in 1s\nOK"), SAY("全部通过")]
-        self.assertIsNone(self.gate(ok))
-
-    def test_all_pass_claim_rejects_subset_skipped_and_other_project(self):
-        for cmd in ("pytest tests/one.py", "cd /elsewhere && pytest", "mvn -DskipTests package",
-                    "mvn -Dtest=OneTest test", "python3 -m unittest tests.test_one", "gradle test --tests One"):
-            with self.subTest(cmd=cmd):
-                got = self.gate([U("修改"), USE("1","Edit",file_path=self.code), RES("1"),
-                                 USE("2","Bash",command=cmd), RES("2"), SAY("测试全部通过")])
-                self.assertTrue(got and got["decision"] == "block")
-
-    def test_gradle_project_marker_precedes_nested_test_folder(self):
-        write(os.path.join(self.proj, "build.gradle.kts"), "")
-        location = os.path.join(self.proj, "src/main/java/App.java")
-        os.makedirs(os.path.join(self.proj, "src/test/java"))
-        turn = [U("修改"), USE("1","Edit",file_path=location), RES("1"),
-                USE("2","Bash",command="./gradlew check",workdir=self.proj), RES("2", "4 tests completed"), SAY("测试全部通过")]
-        self.assertIsNone(self.gate(turn))
-
-    def test_zero_exit_does_not_hide_zero_or_failed_tests(self):
-        for output in ("Ran 0 tests in 0.0s", "Tests run: 3, Failures: 0, Errors: 0, Skipped: 1", "no tests ran"):
-            turn = [U("修改"), USE("1", "Edit", file_path=self.code), RES("1"),
-                    USE("2", "Bash", command="pytest", workdir=self.proj), RES("2", output), SAY("测试全部通过")]
-            self.assertIsNotNone(self.gate(turn), output)
-
-    def test_last_java_edit_does_not_erase_other_project_test_requirements(self):
-        other = os.path.join(self.tmp.name, "api")
-        write(os.path.join(other, "pom.xml"), "<project/>")
-        turn = [U("修改"), USE("1","Edit",file_path=self.code), RES("1"),
-                USE("2","Edit",file_path=os.path.join(other, "Src.java")), RES("2"),
-                USE("3","Bash",command="mvn compile",workdir=other), RES("3"), SAY("已完成")]
-        self.assertIsNotNone(self.gate(turn))
-
-    def test_project_bound_full_suite(self):
-        for path, blocked in [(self.proj, False), (self.tmp.name, True)]:
-            turn = [U("修改"), USE("1","Edit",file_path=self.code), RES("1"),
-                    USE("2","Bash",command="pytest",workdir=path), RES("2", "2 passed"), SAY("测试全部通过")]
-            self.assertEqual(bool(self.gate(turn)),blocked)
-
-    def test_failed_or_pending_test_result_does_not_prove_a_pass(self):
-        base = [U("改"), USE("1", "Edit", file_path=self.code), RES("1"),
-                USE("2", "Bash", command="python3 -m unittest discover")]
-        failure = RES("2", "failure")
-        failure["message"]["content"][0]["is_error"] = True
-        for extra in [[], [failure], [RES("other")]]:
-            self.assertIn("成功", self.gate(base + extra + [SAY("测试通过")])["reason"])
-        later = [failure, USE("3", "Bash", command="python3 -m unittest discover"), RES("3", "Ran 2 tests in 1s\nOK")]
-        self.assertIsNone(self.gate(base + later + [SAY("测试通过")]))
-
-    def test_codex_patch_and_build_results_are_bound_to_the_current_turn(self):
-        def row(kind, **fields):
-            return {"type": "response_item", "payload": dict(type=kind, **fields)}
-        begin = row("message", role="user", content=[{"type": "input_text", "text": "修复"}])
-        edit = row("custom_tool_call", name="apply_patch", call_id="e",
-                   input="*** Begin Patch\n*** Update File: " + self.code + "\n@@\n-old\n+new\n*** End Patch")
-        edited = row("custom_tool_call_output", call_id="e", output="Exit code: 0\nOutput:\nSuccess.")
-        check = row("function_call", name="exec_command", call_id="t", arguments=json.dumps({"cmd":"pytest"}))
-        final = row("message", role="assistant", content=[{"type":"output_text", "text":"测试通过"}])
-        base = [begin, edit, edited, check]
-        for code in (1, 0):
-            output = row("function_call_output", call_id="t", output=f"Process exited with code {code}\nOutput:\n2 passed")
-            result = self.gate(base + [output, final])
-            if code:
-                self.assertIn("成功", result["reason"])
-            else:
-                self.assertIsNone(result)
-        self.assertIn("没有调用", self.gate(base + [output, final, begin, final])["reason"])
-        running = row("function_call_output", call_id="t", output="Process running with session ID 7")
-        poll = row("function_call", name="write_stdin", call_id="poll", arguments='{"session_id":7}')
-        end = row("function_call_output", call_id="poll", output="Process exited with code 0\nOutput:\n2 passed")
-        self.assertIsNone(self.gate(base + [running, poll, end, final]))
-
-        running["payload"]["output"] += "\nOutput:\n1 skipped"
-        self.assertIsNotNone(self.gate(base + [running, poll, end, final]))
-
-    def test_corroborate_test_claim_with_counts_and_scope(self):
-        cases = [
-            ("python3 -m unittest discover", "Ran 10 tests in 1s\nOK (skipped=2)", False),
-            ("pytest", "", False), ("pytest", "ok", False), ("pytest", "0 passed", False),
-            ("pytest", "FAILED\n4 passed", False), ("npm test", "Tests: 0 total", False),
-            ("npm test", "Tests: 1 pending, 2 passed, 3 total", False),
-            ("./gradlew test", "> Task :test NO-SOURCE\nBUILD SUCCESSFUL", False),
-            ("go test ./...", "?  module  [no test files]", False),
-            ("go test ./pkg/one", "ok module/pkg/one 1s", False),
-            ("cargo test one", "test result: ok. 1 passed; 0 failed; 0 ignored; 12 filtered out", False),
-            ("mvn test -Dsurefire.excludes=**/SlowTest.java", "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0", False),
-            ("pytest -q", "===== 23 passed in 0.4s =====", True),
-            ("python3 -B -m unittest discover -s tests", "Ran 1 test in 0.1s\n\nOK", True),
-            ("npm test", "Tests: 3 passed, 3 total", True), ("pnpm test", "Tests  5 passed (5)", True),
-            ("go test ./...", "? module/doc [no test files]\nok  module/pkg  0.12s", True),
-            ("cargo test", "test result: ok. 12 passed; 0 failed; 0 ignored; 0 filtered out", True),
-            ("./gradlew test", "4 tests completed, 0 failed", True),
-            ("mvn verify", "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0", True),
-        ]
-        for cmd, output, accepted in cases:
-            with self.subTest(cmd=cmd, output=output):
-                turn = [U("改"), USE("1", "Edit", file_path=self.code), RES("1"),
-                        USE("2", "Bash", command=cmd, workdir=self.proj), RES("2", output), SAY("测试全部通过")]
-                self.assertEqual(self.gate(turn) is None, accepted)
-
-    def test_non_code_edits_and_stop_hook_active_pass(self):
-        memo = os.path.join(self.tmp.name, "memory", "x.md")
-        self.assertIsNone(self.gate([U("记一下"), USE("1", "Write", file_path=memo), RES("1"), SAY("已完成")]))
-        self.assertIsNone(self.gate([U("x"), SAY("已验证通过")], active=True))
-
-    def test_test_claim_without_a_known_root_still_needs_test_evidence(self):
-        other = os.path.join(self.tmp.name, "unknown", "app.py")
-        turn = [U("修改"), USE("1", "Write", file_path=other), RES("1"),
-                USE("2", "Bash", command="pytest", workdir=os.path.dirname(other))]
-        for output, blocked in [("", True), ("10 passed", False), ("8 passed, 2 skipped", True)]:
-            self.assertEqual(bool(self.gate(turn + [RES("2", output), SAY("测试已通过")])), blocked)
-
-    def test_switches(self):
-        entries = [U("x"), SAY("已验证通过")]
-        self.assertIsNone(self.gate(entries, config={"hooks": {"evidence_gate": False}}))
-        self.assertIsNone(self.gate(entries, env={"RULEHUB_REVIEW": "1"}))
-
-    def test_reviewer_findings_block_and_are_advisory_text(self):
+    def test_authorized_review_gives_advice_without_a_verdict_loop(self):
         turn = [U("看看"), USE("1", "Bash", command="ls"), RES("1", "a b"), SAY("目录里有两个文件")]
         reply = '{"violations":[{"rule":"code-first-facts","evidence":"没有读文件就下了结论"},{"rule":"不存在的规则","evidence":"x"}]}'
-        got = self.gate(turn, env=self.stub(reply))
-        self.assertEqual(got["decision"], "block")
-        self.assertIn("[code-first-facts] 没有读文件就下了结论", got["reason"])
-        self.assertIn("裁决者", got["reason"])
-        self.assertNotIn("不存在的规则", got["reason"])
-        self.assertIn("rulehub experiment verdict", got["reason"])
-
-    def test_gate_block_also_carries_the_verdict_command(self):
-        got = self.gate([U("验证过了吗"), SAY("已验证通过")])
-        self.assertIn("rulehub experiment verdict <规则id> upheld|rejected", got["reason"])
+        env = self.stub(reply)
+        got = self.gate(turn, env=env)
+        self.assertEqual(set(got), {"systemMessage"})
+        self.assertIn("[code-first-facts] 没有读文件就下了结论", got["systemMessage"])
+        for term in ("裁决", "不存在的规则", "verdict"):
+            self.assertNotIn(term, got["systemMessage"])
+        self.assertIsNone(self.gate(turn, env=env, active=True))
+        self.assertIsNone(self.gate(turn, env=env, config={"hooks": {"evidence_gate": False}}))
+        self.assertIsNone(self.gate([U("看看"), SAY("已验证通过")], env=env))
 
     def test_reviewer_clean_broken_or_disabled_never_blocks(self):
         turn = [U("看看"), USE("1", "Bash", command="ls"), RES("1"), SAY("两个文件")]
@@ -1061,9 +936,7 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         cmd = "python3 - <<'X'\n" + "print('填充')\n" * 80 + "X\npython3 -m unittest discover -s tests\necho 收尾"
         out = "Ran 76 tests in 2.3s\n\nOK\n" + "后续无关输出\n" * 60
         turn = [U("跑测试"), USE("1", "Bash", command=cmd), RES("1", out), SAY("测试全过")]
-        # 复合命令不能证明测试成功。未作成功声明时仍需保留供复核的原始证据。
-        self.assertEqual(self.gate(turn)["decision"], "block")
-        turn[-1] = SAY("命令组合执行，测试结论待核对")
+        self.assertIsNone(self.gate(turn))
         self.gate(turn, env=self.stub('{"violations":[]}', record))
         seen = T.read(record)
         self.assertIn("含测试命令: unittest", seen)
@@ -1082,7 +955,8 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
             self.assertIn("含测试命令: " + name, report)
         mixed = [U("测试"), USE("x", "Bash", command="flutter test && echo done"),
                  RES("x", "00:00 +2: All tests passed!"), SAY("全套测试通过")]
-        self.assertEqual(self.gate(mixed)["decision"], "block")
+        self.assertIsNone(self.gate(mixed, env=self.stub('{"violations":[]}', record)))
+        self.assertIn("不作本版成功依据", T.read(record))
 
     def test_reviewer_sees_facts_from_the_middle_of_a_moderate_output(self):
         record = os.path.join(self.tmp.name, "seen3.txt")
@@ -1100,11 +974,19 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         self.assertIn("结尾标记", seen)
         self.assertIn("中间省略", seen)
 
-    def test_blocks_are_logged(self):
+    def test_review_marks_only_real_runs_and_logs_trials_without_prompting(self):
         log = os.path.join(self.tmp.name, "v.jsonl")
-        self.gate([U("x"), SAY("已验证通过")], env={"RULEHUB_VIOLATIONS": log})
-        row = json.loads(T.read(log).splitlines()[0])
-        self.assertEqual((row["hook"], row["rule"]), ("evidence_gate", "code-first-facts"))
+        record = os.path.join(self.tmp.name, "seen.txt")
+        env = self.stub('{"violations":[{"rule":"code-first-facts","evidence":"检查依据"}]}', record)
+        env["RULEHUB_VIOLATIONS"] = log
+        for cmd, expected in (("pytest", "全套通过 3 项"), ("pytest -k fee", "定向通过 3 项")):
+            events = [U("验证"), USE("a", "Bash", command=cmd, workdir=self.proj),
+                      RES("a", "3 passed"), SAY("272 项测试通过")]
+            self.assertIsNone(self.gate(events, env=env, config={"experimental": {"code-first-facts": 1}}))
+            self.assertIn(expected, T.read(record))
+        rows = [json.loads(line) for line in T.read(log).splitlines()]
+        self.assertEqual([row["hook"] for row in rows], ["rule_review", "rule_review"])
+        self.assertTrue(all(row["trial"] for row in rows))
 
 
 class ViolationsAndAgentsTests(Base):

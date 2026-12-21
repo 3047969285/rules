@@ -100,4 +100,7 @@ def read_violations(days=None):
     except (OSError, ValueError):
         return []
     cutoff = time.time() - days * 86400 if days else 0
-    return [r for r in rows if r.get("t", 0) >= cutoff]
+    # 老版本的复核意见和真实触发混存，统计时排除意见，保留原始日志。
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("rule"), str)
+            and isinstance(r.get("hook"), str) and r["hook"] != "verdict"
+            and isinstance(r.get("t", 0), (int, float)) and r.get("t", 0) >= cutoff]

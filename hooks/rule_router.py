@@ -5,9 +5,7 @@ import os
 import re
 import sys
 
-from _cfg import enabled, read_violations, trial_rules
-from rulehub import experiment
-from rulehub.config import cache_dir
+from _cfg import enabled
 
 # 插件与独立 V4 路由读取同一份意图判断。仅客户端返回格式不同。
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "codex-profile"))
@@ -68,10 +66,6 @@ def main():
     if PROMPT_REQUEST.search(prompt):
         msg += PROMPT_FORMAT
     msg += sync_warning()
-    trials = trial_rules()
-    if trials:
-        stamp = os.path.join(cache_dir(), "experiment_notice")
-        msg += experiment.notice(read_violations(), trials, stamp)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": msg}}, ensure_ascii=False))
 
 

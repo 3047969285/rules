@@ -87,7 +87,7 @@ class Commands(PipelineBase):
         for cmd in ("mvn -P test help:active-profiles", "mvn -DskipTests -pl :other package", "mvn check"):
             self.assertIsNone(verification.build_project(cmd, self.proj), cmd)
 
-    def test_single_registered_stop_keeps_both_checks(self):
+    def test_single_stop_requires_java_build_independently_of_text(self):
         transcript = Path(self.tmp.name)/"turn.jsonl"
 
         def stop(cmd, out, msg, disabled=""):
@@ -102,11 +102,23 @@ class Commands(PipelineBase):
         with patch.dict(os.environ, RULEHUB_CONFIG=config_path):
             green = 'rulehub task green --cmd "./mvnw test"'
             self.assertIn("缺少同一工程",stop("ls","ok","已完成"))
-            self.assertIn("全套测试",stop("mvn compile","ok","测试通过"))
-            self.assertEqual("",stop(green,"已记录绿（退出码 0），通过 2 项","2 项测试通过"))
-            self.assertIn("数量",stop(green,"已记录绿（退出码 0），通过 2 项","3 项测试通过"))
+            self.assertEqual("",stop("mvn compile","ok","测试通过"))
+            for text in ("2 项测试通过", "3 项测试通过"):
+                self.assertEqual("",stop(green,"已记录绿（退出码 0），通过 2 项",text))
             self.assertIn("缺少同一工程",stop("ls","ok","已完成","evidence_gate"))
-            self.assertIn("全套测试",stop("ls","ok","测试通过","stop_gate"))
+            self.assertEqual("",stop("ls","ok","测试通过","stop_gate"))
+
+    def test_source_and_build_violations_arrive_together_without_verdict(self):
+        path = Path(self.proj)/"compute.py"
+        path.write_text("def compute():\n" + "    run()\n" * 60)
+        events = [U("继续"), USE("a", "Edit", file_path=self.src()), RES("a"),
+                  USE("b", "Edit", file_path=str(path)), RES("b")]
+        transcript = Path(self.tmp.name)/"turn.jsonl"
+        response = json.loads(registered_stop(events, transcript, self.proj))
+        self.assertEqual(response["decision"], "block")
+        for text in ("缺少同一工程", "超过 60 行"):
+            self.assertIn(text, response["reason"])
+        self.assertNotIn("verdict", response["reason"])
 
     def test_brief_review_and_scope_upgrade(self):
         def run(*args):
@@ -138,18 +150,12 @@ class Delivery(cli.HookRunner, unittest.TestCase):
     setUp = cli.EvidenceGateTests.setUp
     gate = cli.EvidenceGateTests.gate
 
-    def test_later_attempts_and_partial_results(self):
-        start = [U("测试"), USE("a", "Bash", command="pytest", workdir=self.proj), RES("a", "3 passed")]
-        def retry(cmd, output, claim="全套测试 3 项通过"):
-            seen = start + [USE("b", "Bash", command=cmd, workdir=self.proj)]
-            return self.gate(seen + ([RES("b", output)] if output is not None else []) + [SAY(claim)])
-        self.assertIsNone(retry("pytest -k one", "1 passed, 2 deselected"))
-        self.assertIsNone(retry("pytest -k one", "1 passed", "定向测试 1 项通过"))
+    def test_failed_runs_are_not_a_reason_to_block_discussion(self):
         for cmd in ("pytest && echo OK", "pytest || true", "echo go; pytest", "pytest | tee log",
                     "python3 -m pytest > report", "pytest -k one"):
-            for out in ("1 failed", None):
-                self.assertIsNotNone(retry(cmd, out), cmd)
-        self.assertIsNone(retry("echo 'pytest && false'", "pytest && false"))
+            calls = [U("分析"), USE("b", "Bash", command=cmd, workdir=self.proj)]
+            for results in ([], [RES("b", "1 failed")]):
+                self.assertIsNone(self.gate(calls + results + [SAY("失败了，不能说全部测试通过。")]), cmd)
 
     def test_no_test_script_keeps_manual_verification_separate(self):
         app = Path(self.tmp.name)/"frontend"
@@ -158,9 +164,9 @@ class Delivery(cli.HookRunner, unittest.TestCase):
                  USE("b","Bash",command="npm run build",workdir=str(app)),RES("b","ok")]
         note = SAY("已完成，只构建和实测页面，没有自动化测试。")
         self.assertIsNone(self.gate(calls+[note]))
-        self.assertIsNotNone(self.gate(calls+[SAY("全套测试通过")]))
+        self.assertIsNone(self.gate(calls+[SAY("全套测试通过")]))
         cli.write(str(app/"package.json"), '{"scripts":{"test":"vitest"}}')
-        self.assertIsNotNone(self.gate(calls+[note]))
+        self.assertIsNone(self.gate(calls+[note]))
 
     def test_rejected_actions_are_not_requests(self):
         turns = (

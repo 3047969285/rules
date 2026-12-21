@@ -1,6 +1,4 @@
 """提取独立测试命令的工程与范围，无法确认时不把它当作全套成功。"""
-import ast
-import json
 import os
 import re
 import shlex
@@ -70,26 +68,7 @@ def project_root(path, *, tests=False):
     return candidate
 
 
-def has_tests(root):
-    """有明确的现有测试才要求自动测试。显式声称通过时始终核验证据。"""
-    path = Path(root)
-    if any((path/d).is_dir() for d in ("tests", "test", "__tests__", "src/test")) or any(path.glob("test_*.py")):
-        return True
-    if (path/"package.json").is_file():
-        try:
-            data = json.loads((path/"package.json").read_bytes())
-            scripts = data.get("scripts", {})
-            if any(k == "test" or k.startswith("test:") for k in scripts):
-                return True
-        except (OSError, ValueError, TypeError, AttributeError):
-            return True
-        for folder in (path, path/"src"):
-            if any(next(folder.glob(p), None) for p in ("*.test.*", "*.spec.*", "__tests__")):
-                return True
-        return any((path/m).is_file() for m in PROJECT_FILES if m != "package.json")
-    return True
-
-
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 PYTHON = re.compile(r"(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?", re.I)
 PYTHON_FLAGS = re.compile(r"-[BESsIPuqv]+")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
@@ -378,36 +357,6 @@ def inspect_run(command, cwd, *, java_only=False):
 HEREDOC = re.compile(r"""([\w./-]+(?: +-[BESsIPuqv]+)*) +- +<<\s*(['"])(\w+)\2""")
 
 
-def inline_assertions(command):
-    """只读调用可说明本次顶层断言。静态解析独立 Python 脚本，不执行、不当成测试套件。"""
-    command = command_text(command)
-    if not isinstance(command, str) or "assert" not in command:
-        return 0
-    header, _, body = command.strip().partition("\n")
-    try:
-        if match := HEREDOC.fullmatch(header):
-            args = match[1].split()
-            code, marker, trailing = ("\n" + body + "\n").partition("\n" + match[3] + "\n")
-            if not marker or trailing.strip():
-                return 0
-        else:
-            lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-            lexer.whitespace_split = True
-            args = list(lexer)
-            if "-c" not in args:
-                return 0
-            index = args.index("-c")
-            tail = args[index+1:]
-            if not tail or (len(tail) > 1 and not re.fullmatch(r"&& (?:pwd|ls(?: -[alhA]+)?)", " ".join(tail[1:]))):
-                return 0
-            args, code = args[:index], tail[0]
-        if not args or not PYTHON.fullmatch(os.path.basename(args[0])) or not all(map(PYTHON_FLAGS.fullmatch, args[1:])):
-            return 0
-        return sum(isinstance(stmt, ast.Assert) for stmt in ast.parse(code).body)
-    except (SyntaxError, ValueError, RecursionError):
-        return 0
-
-
 def python_steps(command, cwd):
     """只识别同一解释器的一组受限操作。引用的 here-document 视为数据，绝不执行记录。"""
     command = command_text(command)
@@ -490,6 +439,40 @@ def test_attempts(command, cwd):
             if run:
                 yield run._replace(scope="blocked")
         args.clear()
+
+
+def review_runs(uses, succeeded, results):
+    """仅向获授权的复核提供命令及本版结果。按工程和运行器去重，不读取回复。"""
+    names, latest, details = {}, {}, {}
+    for use in uses:
+        uid, params = use["id"], use["input"]
+        if use["name"] != "Bash":
+            path = params.get("file_path")
+            if use["name"] not in EDIT_TOOLS or uid not in succeeded or not isinstance(path, str) or "\0" in path:
+                continue
+            root = project_root(path, tests=True) or os.path.dirname(os.path.realpath(path))
+            for key in [k for k in latest if k[0] in (None, root)]:
+                del latest[key]
+                details.pop(key, None)
+            continue
+        for run in test_attempts(params.get("command"), params.get("workdir")):
+            names.setdefault(uid, run.name)
+            key = run.project, run.name
+            cases = set()
+            count = 0
+            if run.scope != "blocked" and uid in succeeded and matches_project(*key):
+                count = passed_count(run.output_format, results.get(uid, ""),
+                                     selected=run.scope == "targeted", identities=cases)
+            if run.output_format.endswith("-repeat") and (not cases or cases != details.get(key)):
+                count = 0
+            if not count:
+                latest.pop(key, None)
+                details.pop(key, None)
+            elif run.scope == "full" or key not in latest or latest[key][1] != "full":
+                # 同版补测成功不覆盖全套，失败或未结束的重跑使旧结果失效。
+                latest[key] = uid, run.scope, count
+                details[key] = cases
+    return names, latest
 
 
 def suite(command, cwd, *, java_only=False):

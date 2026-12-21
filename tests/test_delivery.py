@@ -401,7 +401,7 @@ class StopQualityTests(HookRunner, unittest.TestCase):
         self.path = self.cwd/"sample.py"
         self.path.write_text("def update():\n" + "    work()\n" * 60)
 
-    def run_stop(self, path, success=True, trial=False):
+    def run_stop(self, path, success=True, trial=False, final="review notes"):
         config = self.root/"config.json"
         config.write_text(json.dumps({"experimental":{"craft-excellence":1} if trial else {}}))
         transcript = self.root/"events.jsonl"
@@ -411,10 +411,18 @@ class StopQualityTests(HookRunner, unittest.TestCase):
                                                      "input":{"file_path":str(path)}}]}},
             {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"edit",
                                                  "content":"ok","is_error":not success}]}},
-            {"type":"assistant","message":{"content":[{"type":"text","text":"review notes"}]}}]
+            {"type":"assistant","message":{"content":[{"type":"text","text":final}]}}]
         transcript.write_text("".join(json.dumps(e)+"\n" for e in events))
         payload = {"hook_event_name":"Stop","cwd":str(self.cwd),"transcript_path":str(transcript)}
         return self.call("evidence_gate.py", payload, str(config), {"RULEHUB_VIOLATIONS":str(self.root/"log")})
+
+    def test_source_check_needs_no_reply_and_never_requests_verdict(self):
+        for final in ("", "已完成", "测试通过只是一句举例。"):
+            reply = json.loads(self.run_stop(self.path, final=final))
+            self.assertEqual(reply["decision"], "block")
+            self.assertIn("超过 60 行", reply["reason"])
+            for word in ("裁决", "verdict", "全套测试"):
+                self.assertNotIn(word, reply["reason"])
 
     def test_one_use_wrapper_blocks_and_trial_only_logs(self):
         self.path.write_text("def total(n): return _gross(n)\ndef _gross(n): return n+1\n")

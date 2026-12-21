@@ -379,26 +379,17 @@ def cmd_experiment(args):
             print("还没有记录，也没有规则在试运行")
             return 0
         print(f"== 最近 {args.days} 天（试运行规则只统计开始之后）")
-        for rule, s in sorted(stats.items(), key=lambda kv: (not kv[1]["trial"], -kv[1]["triggers"])):
-            prec = "-" if s["precision"] is None else f"{s['precision']:.0%}"
-            state = "试运行" if s["trial"] else "正式"
-            print(f"  {state}  {rule}  触发 {s['triggers']}  采纳 {s['upheld']}  驳回 {s['rejected']}  待裁决 {s['pending']}  精度 {prec}"
-                  + (f"  → {s['advice']}" if s["advice"] else ""))
-        print(f"== 转正条件: 触发 ≥ {experiment.MIN_TRIGGERS} 且裁决 ≥ {experiment.MIN_VERDICTS} 且精度 ≥ {experiment.PROMOTE_PRECISION:.0%}；"
-              f"精度 < {experiment.RETIRE_PRECISION:.0%} 建议下线或改写")
-        return 0
-    if not args.rule:
+        for rule in sorted(stats, key=lambda key: (key not in trials, -stats[key], key)):
+            state = "试运行" if rule in trials else "正式"
+            print(f"  {state}  {rule}  触发 {stats[rule]}")
+    elif not args.rule:
         raise experiment.ExperimentError("需要指定规则 id")
-    known = {r.id for r in load(args)[0]}
-    if args.action == "start":
-        experiment.start(args.rule, known)
-        print(f"{args.rule} 开始试运行：只记日志不拦截。用 rulehub experiment report 查看效果")
-    elif args.action == "stop":
-        experiment.stop(args.rule)
-        print(f"{args.rule} 已转正：恢复拦截")
+    elif args.action == "start":
+        experiment.start(args.rule, {r.id for r in load(args)[0]})
+        print(f"{args.rule} 开始试运行，相关检查只记日志")
     else:
-        experiment.verdict(args.rule, args.outcome, args.note, known)
-        print(f"已记录 {args.rule} 的裁决：{experiment.OUTCOMES[args.outcome]}")
+        experiment.stop(args.rule)
+        print(f"{args.rule} 已结束试运行，恢复正常检查")
     return 0
 
 
@@ -492,10 +483,8 @@ def register_workflows(sub):
     en.add_argument("--strict", action="store_true")
     en.set_defaults(fn=cmd_enforcement)
     ex = sub.add_parser("experiment")
-    ex.add_argument("action", choices=["start", "stop", "verdict", "report"])
+    ex.add_argument("action", choices=["start", "stop", "report"])
     ex.add_argument("rule", nargs="?")
-    ex.add_argument("outcome", nargs="?", choices=list(experiment.OUTCOMES))
-    ex.add_argument("--note", default="")
     ex.add_argument("--days", type=int, default=30)
     ex.set_defaults(fn=cmd_experiment)
     xp = sub.add_parser("export")
