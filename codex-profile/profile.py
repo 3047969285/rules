@@ -73,8 +73,6 @@ def build(data, reviewed=None, baseline=None, skills=None):
             raise ValueError("分册缺失或与审核版本不一致，请用同版 rule-hub 同步后再试 "+name)
     personal = (prefix + "\n" + suffix).replace("；", "。").splitlines()
     template = compose(block, names, set(personal))
-    if "产品需求说明书" not in prefix + template + suffix:
-        template = "软件开发按产品需求说明书、接口文档、测试组织，无接口时注明不适用。\n\n" + template
     body = (prefix + template + suffix).encode()
     result = f"<!-- codex-profile-v4 {digest(body)} {digest(data)} -->\n".encode()+body
     if len(result)>32768:

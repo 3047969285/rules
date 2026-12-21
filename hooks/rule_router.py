@@ -16,8 +16,8 @@ from codex_router import CONTEXT_HINT, LIMIT, READ, PLAN, hint_for, routing_text
 PROMPT_REQUEST = re.compile(r"(?:整理|生成|优化|写|改写|设计|给.{0,4}一[个份段]).{0,10}(?:提示词|prompt)", re.I)
 ROUTES = [
     (r"设计模式|复用边界|架构(?:选型|取舍|优化|设计|评审)", "rs-00-architect-stance", "按变化选择复用方式"),
-    (r"直接(做|实现|写|改)|改工程|跑通|写脚本|交付可用", "rs-agent-exec-minimal", "用户要求直接实现或交付"),
-    (r"交付|提交|发布|上线|验收|做完|完成了吗|review|审查", "rs-quality-gate-advisor", "实际交付前质量闸门"),
+    (r"直接(做|实现|写|改)|改工程|跑通|写脚本|交付可用", "rs-agent-exec-minimal", "参数联动与复用"),
+    (r"交付|提交|发布|上线|验收|做完|完成了吗|review|审查", "rs-quality-gate-advisor", "复杂交付或证据争议"),
     (r"(模板|template).{0,10}(docx|xlsx?|文档)|(docx|xlsx?).{0,10}(模板|template)", "项目模板规则", "核对当前项目的模板规则和原文件，仅在缺失必要材料时说明影响"),
 ]
 BASE = "【规则体系路由】沿用本轮授权和只读限制，按需读分册。"
@@ -62,7 +62,7 @@ def main():
         if read_only and skill == "rs-agent-exec-minimal":
             continue
         if re.search(pat, LIMIT.sub(" ", prompt)):
-            hits.append(f"- 先用 Skill 工具加载 {skill}（{why}）")
+            hits.append(f"- 按需查 {skill}（{why}）")
     msg = CONTEXT_HINT if hint == CONTEXT_HINT else BASE
     msg += ("\n命中按任务技能:\n" + "\n".join(hits) if hits else "")
     if PROMPT_REQUEST.search(prompt):

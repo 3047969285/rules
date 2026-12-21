@@ -97,7 +97,18 @@ class ProfileFlow(unittest.TestCase):
             if rule.always:
                 self.assertEqual(body.count(rule.body.strip()), 1, rule.id)
         self.assertEqual(body.count("产品需求说明书"), 1)
+        for instruction in ("每次编程或软件开发任务", "实际开发查 rs-agent-exec-minimal", "交付查 rs-quality-gate-advisor"):
+            self.assertNotIn(instruction, body)
         self.assertNotIn("每句提问", body)
+
+    def test_profile_does_not_restore_a_removed_document_template(self):
+        core = next(self.src.rglob("00-core-digest.mdc"))
+        lines = [line for line in core.read_text().splitlines() if "产品需求说明书" not in line]
+        core.write_text("\n".join(lines) + "\n")
+        body = self.deploy()
+        self.assertNotIn("产品需求说明书", body)
+        self.assertIn("## 代码规范", body)
+        self.assertIn("## 验证与交付", body)
 
     def test_architecture_choices_are_available_on_demand_across_languages(self):
         body = self.deploy()
