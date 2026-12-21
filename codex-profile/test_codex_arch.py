@@ -205,6 +205,22 @@ class Routing(unittest.TestCase):
         for turn in ("建模", "给我做 建模", "帮我建个模"):
             self.assertIn("若是", codex_router.route(turn))
 
+    def test_asset_creation_needs_no_reference_and_keeps_tool_and_scope(self):
+        for turn in ("用 Blender 做一批道具", "用 Blender 做游戏道具", "做一套3D游戏资产", "用 Blender 建模，做一把椅子",
+                     "没有参考图，做个三维角色", "帮我做个可编辑的 GLB 模型", "帮我搭一个三维场景，工具你定",
+                     "用 CadQuery 生成外壳", "用 ZBrush 雕刻一个胸像", "只评审 Blender 资产，别改"):
+            with self.subTest(turn=turn):
+                hint = codex_router.route(turn)
+                self.assertIn("game-reference-modeling", hint)
+                self.assertIn("只读", hint)
+                self.assertNotIn("按原图还原", hint)
+                self.assertNotIn("默认大改", hint)
+        for turn in ("用 Blender 做个插件", "用 Blender 做视频教程", "三维资产管理系统开发", "用 3D 打印机",
+                     "优化 GLB 下载", "不要做3D模型", "做个3D柱状图", "怎么安装 FreeCAD", "优化数据建模",
+                     "做一款3D游戏", "建模是什么意思", "用 Blender 做视频", "帮我做一个培训资产表", "只修 GLB 导入失败", "Maya 是谁"):
+            self.assertNotIn("game-reference-modeling", codex_router.route(turn), turn)
+        self.assertIn("规则维护", codex_router.route("把 Blender 资产制作的经验写进我的规则体系"))
+
     def test_game_writing_and_local_limits(self):
         for turn in ("游戏剧情太平了，重写第一章", "给游戏写一段对白", "这游戏改动太小，整个重做",
                      "只改游戏里的台词，别动人设", "游戏开场看不下去", "改写支线任务的对白"):

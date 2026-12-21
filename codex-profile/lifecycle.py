@@ -11,13 +11,14 @@ import tempfile
 V3_DRIVER = "fd64a00ea853e3b094c64a98e8c8453cd552522407e74d3bbd057b5a2acf680f"
 V4_ORIGINAL_DRIVER = "4a18f4b7b8ba18c3237ea3710c02dac7e7ca02b5dda81a31fd16b8d00cf197b5"
 V4_PREVIOUS_DRIVER = "55e8cec7c901c41811d6e9e22a821de65440bd3821e1388055783c0ffe74eb59"
-V4_DRIVER = "b2da4572db0e9f3f89afea0eaee51d1dbbb71ac036c1aa3a2aa478d7e3ee8500"
+V4_DRIVER = "7cc4b2e70edc8a90fbb0c14a934bf3337a855745eab95a1e5425d09aa47cbdf7"
 RELEASES = {V3_DRIVER: "v3", V4_ORIGINAL_DRIVER: "v4", V4_PREVIOUS_DRIVER: "v4",
             "09eccc2f49fc5fbc50b4da9a3e1fe983fb302c1da6f853fb4cced4978b67c1c6": "v4",
             "91811c2bd8a387c76fd5bdf55cc703fd8bd57134fc6468e337a63214c470c52f": "v4",
             "59c86b055759f52cc1eb77ce9099d94a5802204d597aa30720fd8bcf277a52be": "v4",
             "80409c15182e0aa1f848dd9fb5d4dc1aa1412c7e9eadd4de262a6a33d3341aba": "v4",
-            "92905569efbc73e96d0694ea7734824c7bfd7269c33446102ca675af4f742c73": "v4", V4_DRIVER: "v4"}
+            "92905569efbc73e96d0694ea7734824c7bfd7269c33446102ca675af4f742c73": "v4",
+            "b2da4572db0e9f3f89afea0eaee51d1dbbb71ac036c1aa3a2aa478d7e3ee8500": "v4", V4_DRIVER: "v4"}
 
 
 def digest(data):

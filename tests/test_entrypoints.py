@@ -214,12 +214,13 @@ class Delivery(cli.HookRunner, unittest.TestCase):
                 self.assertNotIn("rs-game-design", hint(turn), turn)
 
     def test_reference_modeling_uses_the_shared_router(self):
-        for turn in ("按这张图建模", "按照片做三维模型，只改车轮", "只评审原图和模型的差异"):
+        for turn in ("按这张图建模", "按照片做三维模型，只改车轮", "只评审原图和模型的差异",
+                     "用 Blender 做一批道具", "做一套3D游戏资产", "用 CadQuery 建模"):
             with self.subTest(turn=turn):
                 hint = self.call("rule_router.py", {"prompt": turn})
                 self.assertIn("game-reference-modeling", hint)
                 self.assertIn("只读", hint)
-        for turn in ("图像分类模型训练", "按原图画插画", "不要建模，先写游戏剧情"):
+        for turn in ("图像分类模型训练", "按原图画插画", "不要建模，先写游戏剧情", "做个 Blender 插件", "优化 GLB 下载"):
             self.assertNotIn("game-reference-modeling", self.call("rule_router.py", {"prompt": turn}))
 
     def test_game_and_non_requests(self):

@@ -82,8 +82,15 @@ MODEL_EXCLUDE = re.compile(r"数据库|数据(?:模型|分析|挖掘)|(?:数学|
                            r"机器学习|分类模型|大语言模型|大模型|训练|推理模型|报错|崩溃|"
                            r"(?:别|不要|不用|取消|停止|暂停|无需)[^，,。！？\n]{0,10}(?:建模|做模型)|"
                            r"(?:只是|仅为|仅是)(?:例子|示例)|(?:导入|导出|加载).{0,8}(?:异常|失败)")
-MODEL_HINT = ("参考图建模查 game-reference-modeling，缺少时按 rs-game-design 或 game-design.mdc。"
-              "按原图还原，保留指定特征和只读限制。受托制作时同机位看成品，主要差距仍能修就继续。")
+ASSET_TOOL = re.compile(r"(?<![a-z])(?:blender|cadquery|freecad|zbrush|houdini|c4d|maya)(?![a-z])", re.I)
+ASSET_TASK = re.compile(r"制作|建模|建个模|生成|建一|做|重建|建个|搭建|搭个|搭一|重拓扑|雕刻|精修|优化|设计|评审|审查|批量")
+ASSET_KIND = re.compile(r"资产|模型|道具|零件|场景|雕塑|网格|低模|高模|角色|手办|建筑|硬表面|材质|三维建模|(?<![a-z])(?:glb|fbx|gltf)(?![a-z])|3d\s*建模", re.I)
+ASSET_OTHER = re.compile(r"资产管理|加载器|下载|接口|插件|教程|安装|柱状图|图表|打印机|数据分析|版本号|建模软件|有何区别|是什么意思|"
+                         r"(?:做|制作)(?:个|一段)?(?:视频|封面|海报)|"
+                         r"(?:暂停|取消|别|不要|不用|无需)(?:再)?(?:给我)?(?:做|制作|生成|搭建|建模)")
+ASSET_HINT = ("三维资产查 game-reference-modeling，缺少时按 rs-game-design 或 game-design.mdc。"
+              "遵守指定工具、交付格式和只读限制。按用途选工具，复用重复部件，在目标视角核验。")
+MODEL_HINT = ASSET_HINT + "按原图还原，保留指定特征。受托制作时同机位看成品，主要差距仍能修就继续。"
 # A fragment like "日期也改了" can report an unwanted change or extend a request.
 ELLIPSIS = re.compile(r"[^，。！？!?\n]{1,14}(?:也|都)(?:给我|给|被)?(?:改|换|删|变|动|去掉|取消|拿掉|没了)"
                       r"(?:掉了?|了|啦|啊|呀|呢|吧)?[啊昂吧呀呢。！？!? ]*")
@@ -132,13 +139,19 @@ def modeling_hint(text):
     if MODEL_EXCLUDE.search(text) or TECHNICAL.search(text):
         return ""
     if re.fullmatch(r"(?:请|继续)?(?:帮我|给我)?\s*(?:做(?:一下|个)?)?\s*建个?模[吧啊昂。！! ]*", text):
-        return "先结合附件和前文判断，若是" + MODEL_HINT
-    shape = SHAPE.search(text)
-    if REFERENCE.search(text):
+        return "先结合附件和前文判断，若是" + ASSET_HINT + "有参考图时按原图还原。"
+    tool = ASSET_TOOL.search(text)
+    shape = tool or SHAPE.search(text)
+    if REFERENCE.search(text) and not re.search(r"(?:无|没有|没给|不按|不用|无需)(?:提供)?(?:参考|原)?图", text):
         if shape or ("模型" in text and re.search(r"还原|生成|对[照比]|比对|差[距异]|不像|不一样|像不像|调整|[改修做]", text)):
             return MODEL_HINT
-    elif shape and re.search(r"轮廓|比例|外观|造型|不像|穿模|面部|五官|头身比|贴合|精修|校准", text):
-        return MODEL_HINT
+    if ASSET_OTHER.search(text):
+        return ""
+    if shape and re.search(r"轮廓|比例|外观|造型|不像|穿模|面部|五官|头身比|贴合|精修|校准", text):
+        return ASSET_HINT
+    if shape and ASSET_TASK.search(text) and (
+            tool or ASSET_KIND.search(text) or re.search(r"建模.{0,5}(?:做|制作)", text)):
+        return ASSET_HINT
     return ""
 
 
