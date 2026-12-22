@@ -18,7 +18,7 @@ alwaysApply: false
 | 场景 | 读取位置 |
 |---|---|
 | 新增、合并、修改或停用长期规则 | rule-maintenance、rule-manifest.json、enforcers.json。冲突和完整审计再读 00-force-all-rules |
-| 专项排查 | 参数联动与复用查 agent-exec-minimal，复杂交付或证据争议查 quality-gate-advisor，Windows 脚本与计划任务查 windows-automation |
+| 专项排查 | 开发软件自动优化、参数联动与复用查 agent-exec-minimal，复杂交付或证据争议查 quality-gate-advisor，Windows 脚本与计划任务查 windows-automation |
 | 架构取舍、复用边界或设计模式 | 00-architect-stance。简单实现和调参无需选模式 |
 | 技术说明、调用链、接口设计 | solution-explanation-detail。文档、来源和证据审计查 reasoning-integrity |
 | 游戏创作、剧情对白、续做、评审或三维资产 | game-design。三维资产优先用 game-reference-modeling，缺少时按 game-design |

@@ -9,3 +9,4 @@ alwaysApply: true
 - 简单问题直接答。专项分册按需查阅。规则维护先查 00-rule-index、rule-maintenance，冲突查 00-force-all-rules。项目要求不跨项目沿用。
 - 用户或项目需要时再写产品需求说明书和接口文档。测试按改动范围执行。
 - 实际修改 Java、Spring 或 MyBatis 工程先按 java-12-pipeline 判级，单凭 XML、YAML 后缀不触发。
+- 受托运行开发工具、编译、预览或渲染前，按 agent-exec-minimal 自动选用已验证的本机优化。只读、仅咨询或明确指定原方式时不切换。
