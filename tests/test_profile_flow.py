@@ -51,6 +51,18 @@ class ProfileFlow(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return self.entry.read_text()
 
+    def test_frontend_review_is_discoverable_and_optional(self):
+        entry = self.deploy()
+        self.assertEqual(entry.count("rs-frontend-ui"), 1)
+        self.assertIn("纯文案或仅改后端不触发", entry)
+        skill = self.entry.parent / "skills/rs-frontend-ui/SKILL.md"
+        self.assertIn("frontend-design", skill.read_text())
+        self.assertNotIn("# 前端界面设计与验收", entry)
+        skill.unlink()
+        rc, output, error = run(*self.args, "check")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("rs-frontend-ui", output + error)
+
     def test_game_continuation_survives_compaction_and_missing_skill_is_detected(self):
         entry = self.deploy()
         routes = [line for line in entry.splitlines() if "rs-game-design" in line]

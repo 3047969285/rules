@@ -8,6 +8,7 @@
 - 用户或项目需要时再写产品需求说明书和接口文档。测试按改动范围执行。
 - 实际修改 Java、Spring 或 MyBatis 工程先按 java-12-pipeline 判级，单凭 XML、YAML 后缀不触发。
 - 受托运行开发工具、编译、预览或渲染前，按 agent-exec-minimal 自动选用已验证的本机优化。只读、仅咨询或明确指定原方式时不切换。
+- 新做、改版、还原或评审前端界面时读 rs-frontend-ui 或 frontend-ui.mdc，设计方法查 frontend-design。纯文案或仅改后端不触发。
 
 【competitive-collab】
 跨模块、高风险或有实质取舍时说明关键选择和风险。按授权分工，独立复核结果。

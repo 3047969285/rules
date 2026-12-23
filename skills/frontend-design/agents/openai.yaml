@@ -1,0 +1,4 @@
+interface:
+  display_name: "前端设计与界面验收"
+  short_description: "设计、实现和评审网站、管理后台、数据大屏与移动端，核对实际交互和画面"
+  default_prompt: "使用 $frontend-design 按照项目现有风格优化界面，并在浏览器验证主要操作与布局。"

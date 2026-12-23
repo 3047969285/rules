@@ -130,6 +130,7 @@
     "backgroundTask": "CodexPersonalRulesAutoSync"
   },
   "extensions": [
+    "frontend-ui",
     "game-design",
     "rule-maintenance",
     "windows-automation"
