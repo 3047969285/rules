@@ -153,7 +153,7 @@
   },
   "rule-maintenance": {
     "hooks": [
-      "rulehub experiment compare 核对达标、稳定性、首次交付、返工与共同达标耗时，人工确认评测证据",
+      "rulehub experiment compare 分别对照首次交付与最终结果，核对退步、稳定性、返工和共同达标耗时，人工确认评测证据",
       "rulehub add 预览条款、预算及三端变动，完整 Mac 版编译 V4 候选入口，rulehub sync 写入前核对规则源版本"
     ],
     "manual": "核实失败归因、同义冲突、独立评测条件和未参与调优的任务结果"

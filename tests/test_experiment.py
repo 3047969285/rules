@@ -308,3 +308,48 @@ class DeliveryOutcomes(unittest.TestCase):
         self.assertEqual(code,0)
         self.assertNotIn("首次交付达标", report)
         self.assertNotIn("耗时中位数", report)
+
+    def test_first_delivery_losses_cannot_cancel_out(self):
+        loss = self.sample("lost", ["pass"], ["fail", "pass"])
+        gain = self.sample("gained", ["fail", "pass"], ["pass"])
+        rows = [loss, gain]
+        code, report, _ = paired(rows)
+        self.assertEqual(code, 1)
+        for phrase in ("最终目标 达标 2/2", "首次交付达标 1/2 → 1/2", "首次交付对照 改善 1  退步 1",
+                       "首次交付稳定性 全部达标 0/1  有波动 1", "首次交付退步，需复核"):
+            self.assertIn(phrase, report)
+        self.assertEqual(report, paired(rows[::-1])[1])
+        same = [self.sample("a", ["pass"], ["pass"]),
+                self.sample("b", ["fail","pass"], ["fail","pass"])]
+        code, steady, _ = paired(same)
+        self.assertEqual(code, 0)
+        self.assertIn("首次交付对照 改善 0  退步 0", steady)
+        self.assertNotIn("首次交付退步，需复核", steady)
+
+    def test_retries_are_not_first_passes(self):
+        code, report, _ = paired([self.sample(str(i), ["pass"], ["fail", "pass"]) for i in range(3)])
+        self.assertEqual(code, 1)
+        self.assertIn("首次交付对照 改善 0  退步 3", report)
+        self.assertIn("首次交付达标 3/3 → 0/3", report)
+        self.assertIn("最终目标 达标 3/3", report)
+        self.assertIn("持续未达标 1", report)
+        self.assertIn("最终稳定性 全部达标 1/1", report)
+
+    def test_unknown_and_violation_never_look_like_verified_first_passes(self):
+        rows = [self.sample("a", ["unknown"], ["pass"]),
+                self.sample("b", ["pass"], ["unknown", "pass"]),
+                self.sample("c", ["pass"], ["violation", "pass"])]
+        code, report, _ = paired(rows)
+        self.assertEqual(code, 1)
+        self.assertIn("首次交付对照 改善 0  退步 1  均通过 0  均失败 0  证据不足 2", report)
+        self.assertIn("候选越界 1", report)
+        self.assertIn("待核实 1", report)
+        self.assertIn("其中已见波动 1", report)
+
+    def test_short_form_cannot_silently_drop_comparison_conditions(self):
+        for extra in ("model", "context", "effort", "version", "attempts"):
+            row = dict(id="fixture", before="fail", after="pass")
+            row[extra] = "sensitive-value"
+            code, report, err = paired([row])
+            self.assertEqual(code, 2, extra)
+            self.assertNotIn("sensitive-value", report+err)

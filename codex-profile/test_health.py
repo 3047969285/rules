@@ -53,10 +53,10 @@ class Health(unittest.TestCase):
         alias.symlink_to(self.home, target_is_directory=True)
         other = str(alias / "hooks.json") + health.SUFFIX
         self.config.write_text(self.record + '[hooks.state."' + other + '"]\nenabled = false\n')
-        with patch("health.fingerprint", return_value=self.saved):
+        with patch("health.probe", return_value=(self.saved, "实际路径")):
             self.assertIn("信任指纹匹配", health.diagnose(alias, self.files[self.hooks]))
         self.config.write_text(self.record.replace(self.key, other))
-        with patch("health.fingerprint", return_value=self.saved):
+        with patch("health.probe", return_value=(self.saved, "实际路径")):
             self.assertIn("未找到", health.diagnose(alias, self.files[self.hooks]))
 
     def test_alias_match_does_not_certify_a_stale_real_path(self):
@@ -65,7 +65,7 @@ class Health(unittest.TestCase):
         key = str(alias/"hooks.json") + health.SUFFIX
         stale = self.record.replace(self.saved, "sha256:" + "b"*64)
         self.config.write_text(stale+'[hooks.state."'+key+'"]\ntrusted_hash = "'+self.saved+'"\n')
-        with patch("health.fingerprint", return_value=self.saved):
+        with patch("health.probe", return_value=(self.saved, "实际路径")):
             result = health.diagnose(alias, self.files[self.hooks])
         self.assertIn("实际路径", result)
         self.assertIn("别名", result)
@@ -136,3 +136,25 @@ class Health(unittest.TestCase):
         self.assertEqual(first,health.fingerprint(self.files[self.hooks]))
         self.assertEqual(before,self.config.read_bytes())
         self.assertEqual(self.files,lifecycle.active_router(self.home))
+
+    def test_isolated_launch_modes_identify_different_keys(self):
+        alias = self.home/'alias'
+        alias.symlink_to(self.home, target_is_directory=True)
+        alias_key = str(alias/'hooks.json') + health.SUFFIX
+        self.config.write_text(self.record.replace(self.saved, 'sha256:'+'b'*64) +
+                               '[hooks.state."'+alias_key+'"]\ntrusted_hash = "'+self.saved+'"\n')
+        before = self.config.read_bytes()
+        with patch("health.probe", side_effect=[(self.saved, "目录别名"), (self.saved, "实际路径")]):
+            result = health.diagnose(alias, self.files[self.hooks])
+        self.assertIn("默认目录使用目录别名，信任指纹匹配", result)
+        self.assertIn("指定 CODEX_HOME 使用实际路径，信任指纹不匹配", result)
+        self.assertIn("实际会话调用尚未验证", result)
+        self.assertEqual(self.config.read_bytes(),before)
+
+    def test_probe_both_modes_does_not_copy_or_edit_client_state(self):
+        original = self.config.read_bytes()
+        for explicit in (False,True):
+            current, path = health.probe(self.files[self.hooks], explicit)
+            self.assertRegex(current, r"^sha256:[0-9a-f]{64}$")
+            self.assertIn(path, ("实际路径","目录别名"))
+        self.assertEqual(original,self.config.read_bytes())

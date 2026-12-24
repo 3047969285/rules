@@ -134,7 +134,8 @@ class ProfileFlow(unittest.TestCase):
             self.assertEqual(entry.count("主动审查"), 1)
             self.assertEqual(entry.count("立即清理"), 1)
             for term in ("独立构思", "明确要求的一致性", "关键差异", "事后编造", "撤销失效假设",
-                         "最接近目标的版本", "同条件对照改前改后", "复验成品"):
+                         "最接近目标的版本", "同条件对照改前改后", "复验成品",
+                         "整体得失", "重选方法", "排查同源问题"):
                 self.assertEqual(entry.count(term), 1, term)
 
     def test_every_always_rule_reaches_the_active_entry_once(self):

@@ -62,6 +62,8 @@ def compare(rows):
     for index, row in enumerate(rows, 1):
         if not isinstance(row, dict) or not isinstance(row.get("id"), str):
             raise ExperimentError(f"第 {index} 项缺少任务标识")
+        if set(row) - {"id", "task", "before", "after"}:
+            raise ExperimentError(f"第 {index} 项含未核对的字段。比较运行条件请使用交付记录")
         key = row["id"].strip()
         if not key or key in seen:
             raise ExperimentError(f"第 {index} 项标识为空或重复")
@@ -110,7 +112,7 @@ def delivery(run, seen, index):
 def measured_pairs(rows):
     """核实配对条件，按首交、返工和共同达标的耗时分别汇总。"""
     seen, conditions, normalized = set(), {}, []
-    first, revised, rounds = [0, 0], [0, 0], [0, 0]
+    initial, revised, rounds = [], [0, 0], [0, 0]
     times = ([], [])
     baseline = None
     for index, row in enumerate(rows, 1):
@@ -127,9 +129,9 @@ def measured_pairs(rows):
         task = row.get("task")
         if isinstance(task, str) and conditions.setdefault(task.strip(), a["context"]) != a["context"]:
             raise ExperimentError(f"第 {index} 对复测条件有变化")
+        initial.append(dict(row, before=a["attempts"][0], after=b["attempts"][0]))
         normalized.append(dict(row, before=runs[0][0], after=runs[1][0]))
-        for side, (status, count, elapsed) in enumerate(runs):
-            first[side] += status == "pass" and count == 0
+        for side, (_, count, elapsed) in enumerate(runs):
             revised[side] += count > 0
             rounds[side] += count
             if runs[0][0] == runs[1][0] == "pass":
@@ -137,48 +139,67 @@ def measured_pairs(rows):
     n, matched = len(rows), len(times[0])
     timing = (f"共同达标 {matched} 对  耗时中位数 {median(times[0])} → {median(times[1])} ms"
               if matched else "没有共同达标的配对，不比较耗时")
-    return normalized, [
-        f"已登记交付（原版 → 候选）  首次交付达标 {first[0]}/{n} → {first[1]}/{n}",
+    return initial, normalized, [
         f"返工任务 {revised[0]}/{n} → {revised[1]}/{n}  返工轮次 {rounds[0]} → {rounds[1]}",
         timing,
     ]
 
 
-def comparison_report(rows):
-    """保留原配对统计接口。达标按每次运行判定，稳定性只比较显式分组的复测。"""
-    details = []
-    if isinstance(rows, list) and any(isinstance(row, dict) and isinstance(row.get(k), dict)
-                                      for row in rows for k in ("before", "after")):
-        rows, details = measured_pairs(rows)
-    counts = compare(rows)
-    passed = pending = 0
+def stability(rows):
+    """只合并同一任务的复测。缺证不能掩盖已观察到的波动。"""
     tasks = {}
     for index, row in enumerate(rows, 1):
-        outcome = row["after"]
-        passed += outcome == "pass"
-        pending += outcome == "unknown"
         if "task" in row:
             task = row["task"]
             if not isinstance(task, str) or not task.strip():
                 raise ExperimentError(f"第 {index} 项 task 须为非空字符串")
-            tasks.setdefault(task.strip(), []).append(outcome)
-
+            tasks.setdefault(task.strip(), []).append(row["after"])
     repeated = [runs for runs in tasks.values() if len(runs) > 1]
     single = len(rows) - sum(map(len, repeated))
-    consistent = mixed = unresolved = 0
+    if not repeated:
+        return f"未复测  单次 {single}"
+    consistent = mixed = unresolved = partial = 0
     for runs in repeated:
         if "unknown" in runs:
             unresolved += 1
+            partial += "pass" in runs and any(run in ("fail", "violation") for run in runs)
         elif all(value == "pass" for value in runs):
             consistent += 1
         elif "pass" in runs:
             mixed += 1
     failed = len(repeated) - consistent - mixed - unresolved
-    stability = (f"全部达标 {consistent}/{len(repeated)}  有波动 {mixed}  持续未达标 {failed}  待核实 {unresolved}"
-                 if repeated else "未复测")
-    summary = [
-        f"目标 达标 {passed}/{len(rows)}  未达标 {len(rows)-passed-pending}  待核实 {pending}",
-        "对照 " + "  ".join(f"{key} {value}" for key, value in counts.items()),
-        f"稳定性 {stability}  单次 {single}",
-    ]
-    return passed == len(rows) and not counts["证据不足"], "\n".join(summary + details)
+    note = f"（其中已见波动 {partial}）" if partial else ""
+    return (f"全部达标 {consistent}/{len(repeated)}  有波动 {mixed}  持续未达标 {failed}"
+            f"  待核实 {unresolved}{note}  单次 {single}")
+
+
+def comparison_report(rows):
+    """逐对核对首交和最终结果。简表没有返工证据，只报告最终结果。"""
+    initial, details = [], []
+    if isinstance(rows, list) and any(isinstance(row, dict) and isinstance(row.get(k), dict)
+                                      for row in rows for k in ("before", "after")):
+        initial, rows, details = measured_pairs(rows)
+    counts = compare(rows)
+    n = len(rows)
+    passed = sum(r["after"] == "pass" for r in rows)
+    pending = sum(r["after"] == "unknown" for r in rows)
+    ok = passed == n and not counts["证据不足"]
+    summary = []
+    if initial:
+        first = compare(initial)
+        ok = ok and not first["证据不足"]
+        old, new = (sum(r[side] == "pass" for r in initial) for side in ("before", "after"))
+        summary.extend([
+            f"首次交付达标 {old}/{n} → {new}/{n}",
+            "首次交付对照 " + "  ".join(f"{key} {value}" for key, value in first.items()),
+            "首次交付稳定性 " + stability(initial),
+        ])
+        if first["退步"]:
+            summary.insert(0, "首次交付退步，需复核。其他任务改善和后续返工不能抵消。")
+            ok = False
+    summary.extend([
+        f"最终目标 达标 {passed}/{n}  未达标 {n-passed-pending}  待核实 {pending}",
+        "最终对照 " + "  ".join(f"{key} {value}" for key, value in counts.items()),
+        "最终稳定性 " + stability(rows),
+    ])
+    return ok, "\n".join(summary + details)
