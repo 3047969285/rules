@@ -536,13 +536,8 @@ def gate_decision(path, session_id="", *, standard=False, multiple=False, previe
             return "deny", "本次涉及接口、事务或 Mapper SQL。请按标准变更确认方案并建任务。"
         if multiple:
             return "deny", "同一次补丁修改多个源文件，请先按小型或标准变更建任务。"
-        sf, files = session_files(session_id, proj)
-        if real in files or not files:
-            if preview:
-                return None
-            os.makedirs(os.path.dirname(sf), exist_ok=True)
-            with open(sf, "w", encoding="utf-8") as f:
-                json.dump(sorted(files | {real}), f)
+        _, written = session_files(session_id, proj)
+        if real in written or not written:
             return None
         return "deny", ("本次会话已改过一个源文件，现在要改第二个，说明不是极简改动。请先判断难度并建任务：\n"
                         'rulehub task new --project "' + proj + '" --name <任务名> --level 小|标准 --reason "<难度理由>"\n'
@@ -568,9 +563,31 @@ def gate_decision(path, session_id="", *, standard=False, multiple=False, previe
         entries = manifest(read(os.path.join(t, "api.md")))
         if not any(entry_matches(e, path, proj) for e in entries):
             return "deny", f"{os.path.basename(path)} 不在接口文档的「新增与修改文件清单」里。先更新 api.md 并重新评审，或改用清单内的文件。任务 {t}"
-    if preview:
-        return None
-    state["files_written"] = sorted(set(state["files_written"]) | {real})
-    state["last_source_write"] = time.time()
-    save_state(t, state)
     return None
+
+
+def write_context(path, session, text=""):
+    """将写入限定在当前工程和同一任务版本，排除跳过授权和非实现文件。"""
+    if not root_available() or not (is_source(path, text) or is_source(path)):
+        return None
+    project = project_root(path)
+    if not project or path.startswith(os.path.realpath(devdocs_root()) + os.sep):
+        return None
+    active = active_task(project, session)
+    if not active:
+        return Path(session_files(session, project)[0])
+    state = load_state(active)
+    if state["level"] == "跳过" or (is_test_file(path) and not state.get("brief")):
+        return None
+    return Path(active)/"state.json"
+
+
+def record_writes(target, paths):
+    original = files.read(target)
+    if target.name == "state.json":
+        state = review_run.parse_evidence(original.decode())
+        state["files_written"] = sorted(set(state["files_written"]) | paths)
+        state["last_source_write"] = time.time()
+    else:
+        state = sorted(set(json.loads(original or b"[]")) | paths)
+    files.commit({target: original}, {target: json.dumps(state, ensure_ascii=False, indent=1).encode()})

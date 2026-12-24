@@ -141,6 +141,7 @@ def cmd_check(args):
     if block:
         problems += T.agents_drift(*block)
         problems += audit.override_issues(args.home)
+        problems += audit.skill_issues(os.path.dirname(block[0]))
         generated = next(files for root, files in roots if root == os.path.dirname(block[0]))
         for rel in generated:
             if rel.startswith("skills/") and os.path.isfile(os.path.join(os.path.expanduser(args.home), ".agents", rel)):
@@ -154,7 +155,7 @@ def cmd_check(args):
     for p in problems:
         print(p)
     if args.cmd == "audit":
-        for problem in audit.report(args, rules, source):
+        for problem in audit.report(args, rules, source, problems):
             problems.append(problem)
             print("需核对", problem)
         for ids in duplicate_lines(rules).values():

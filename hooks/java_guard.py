@@ -147,6 +147,8 @@ def main(data, inputs, *, combined=False):
             elif path.endswith((".java", ".xml")) and os.path.isfile(path):
                 paths.append(path)
     if not before:
+        import stage_gate
+        stage_gate.track(data, inputs)
         if paths and (notes := list(post(paths))):
             out = {"hookEventName": "PostToolUse", "additionalContext": "\n".join(notes[:10])}
             print(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
@@ -159,6 +161,7 @@ def main(data, inputs, *, combined=False):
         # 已有拦截或询问时仍检查阶段，但不能消耗这次写入的名额。
         if result := stage_gate.check(inputs, session, preview_only=bool(results)):
             results.insert(0, result)
+        stage_gate.track(data, inputs, allowed=not results)
     emit_decisions(results)
 
 

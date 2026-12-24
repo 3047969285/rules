@@ -51,6 +51,40 @@ class ProfileFlow(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return self.entry.read_text()
 
+    def test_declared_skill_dependencies_match_release_and_real_checks(self):
+        from rulehub import audit
+        self.deploy()
+        installed = self.entry.parent/"skills"
+        self.assertIn("未安装", self.profile("status"))
+        for name, expected in audit.SKILL_FILES.items():
+            source = ROOT/"skills"/name
+            files = {p.relative_to(source).as_posix() for p in source.rglob("*")
+                     if p.is_file() and "__pycache__" not in p.parts and not p.name.startswith(".")}
+            self.assertEqual(files, set(expected))
+            shutil.copytree(source, installed/name)
+        self.profile("check")
+        commands = [["bin/rulehub", *self.args, action] for action in ("check", "audit")]
+        commands.append(["codex-profile/profile.py", "check"])
+        env = dict(os.environ, CODEX_HOME=str(self.entry.parent))
+        for name in ("game-reference-modeling/scripts/view_records.py", "frontend-design/SKILL.md",
+                     "frontend-design/references/visual.md"):
+            path = installed/name
+            data = path.read_bytes()
+            if name.endswith(".py"):
+                path.unlink()
+            else:
+                path.write_text("changed")
+            for command in commands:
+                result = subprocess.run([sys.executable, "-B", *command], cwd=self.driver.parent, env=env,
+                                        text=True, capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                message = result.stdout + result.stderr
+                self.assertIn(name, message)
+                self.assertNotIn("路由不一致", message)
+            path.write_bytes(data)
+        self.profile("check")
+        self.assertEqual(audit.skill_issues(self.entry.parent), [])
+
     def test_frontend_review_is_discoverable_and_optional(self):
         entry = self.deploy()
         self.assertEqual(entry.count("rs-frontend-ui"), 1)
@@ -135,7 +169,8 @@ class ProfileFlow(unittest.TestCase):
             self.assertEqual(entry.count("立即清理"), 1)
             for term in ("独立构思", "明确要求的一致性", "关键差异", "事后编造", "撤销失效假设",
                          "最接近目标的版本", "同条件对照改前改后", "复验成品",
-                         "整体得失", "重选方法", "排查同源问题"):
+                         "整体得失", "重选方法", "排查同源问题", "按实际职责、行为和影响判断",
+                         "依据可核实的结果更新状态", "从目标倒推验收条件和必要依赖", "局部通过不代表整体完成"):
                 self.assertEqual(entry.count(term), 1, term)
 
     def test_every_always_rule_reaches_the_active_entry_once(self):

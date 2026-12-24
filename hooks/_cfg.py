@@ -51,6 +51,8 @@ def changes(data):
         if isinstance(inp, dict):
             patch = inp.get("command") or inp.get("patch") or inp.get("input")
     else:
+        if isinstance(inp, dict) and isinstance(inp.get("file_path"), str) and inp["file_path"]:
+            inp = dict(inp, file_path=os.path.abspath(os.path.join(cwd, inp["file_path"])))
         return [inp] if isinstance(inp, dict) else []
     if not isinstance(patch, str) or not isinstance(cwd, str):
         return []
@@ -61,10 +63,14 @@ def changes(data):
             if not path or "\x00" in path:
                 return []
             item = {"file_path": os.path.abspath(os.path.join(cwd, path)), "add": [], "remove": []}
+            if line.startswith("*** Move to: ") and files:
+                files[-1]["deleted"] = True
+            if line.startswith("*** Delete File: "):
+                item["deleted"] = True
             files.append(item)
         elif line == "*** End Patch":
             break
         elif item is not None and line.startswith(("+", "-")):
             item["add" if line[0] == "+" else "remove"].append(line[1:])
     return [{"file_path": f["file_path"], "new_string": "\n".join(f["add"]),
-             "old_string": "\n".join(f["remove"])} for f in files]
+             "old_string": "\n".join(f["remove"]), **({"deleted": True} if f.get("deleted") else {})} for f in files]

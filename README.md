@@ -30,7 +30,7 @@
 - `rulehub preflight --staged .` 在仓库根目录核对实际暂存版本，先检查保密，再核对支持的源码。推送前 `git-check` 会按待推提交号重新检查。命令不会提交或推送。
 - `rulehub privacy --staged .` 本地扫描暂存新增行。`--stdin` 从标准输入读取待检查的文本。仅显示位置和类型，不记录内容。
 - `rulehub add FILE --id ID --when 触发条件` 预览重复条款、常驻占用和三端文件变动数。已有分册优先补充原文。见[维护规则](rules-source/00-总纲与清单/rule-maintenance.mdc)和[架构与验收](docs/Architecture.md)。
-- `rulehub audit` 检查入口、分册、生成物和执行方式。测试、信任及真实运行证据分开核对。
+- `rulehub audit` 检查入口、分册、生成物、已安装的独立能力及执行方式。测试、信任及真实运行证据分开核对。
 
 ## 在临时目录验收
 

@@ -62,12 +62,81 @@ class WriteEntry(PipelineBase):
         for command in ("git status", "echo " + shell, "cat <<'EXAMPLE'\n" + shell + "\nEXAMPLE"):
             self.assertEqual(self.check_write("Bash", command), {})
 
+    def event(self, phase, tool, values, **extra):
+        payload = dict(hook_event_name=phase, session_id="combined", cwd=self.proj,
+                       tool_name=tool, tool_input=values, **extra)
+        result = subprocess.run(registered_command(phase, tool), input=json.dumps(payload),
+                                text=True, capture_output=True, check=True)
+        return json.loads(result.stdout or "{}").get("hookSpecificOutput", {})
+
+    def test_source_set_overrides_file_name(self):
+        for name in ("PaymentSelfTest.java", "PaymentTests.java", "PaymentIT.java"):
+            path = self.src(name)
+            self.assertFalse(verification.is_test_file(path.replace("/", "\\")))
+            result = self.event("PreToolUse", "Write", dict(file_path=path, content="@Transactional"))
+            self.assertEqual(result["permissionDecision"], "deny")
+            self.assertIn("标准", result["permissionDecisionReason"])
+        test = dict(file_path=self.src("Payment.java", test=True), content="@Transactional")
+        self.assertEqual(self.event("PreToolUse", "Write", test)["permissionDecision"], "ask")
+        self.assertFalse(verification.is_test_file("src/test/../main/java/FooTest.java"))
+        self.assertFalse(verification.is_test_file("PaymentTest.java"))
+
+    def test_write_events_require_matching_success_and_actual_change(self):
+        args = {"file_path": "One.java", "content": "class One {}"}
+        one = Path(self.proj)/"One.java"
+        def event(phase, uid, **extra):
+            return self.event(phase, "Write", args, tool_use_id=uid, **extra)
+        def recorded():
+            return task.session_files("combined", self.proj)[1]
+        event("PreToolUse", "a")
+        one.write_text(args["content"])
+        event("PostToolUse", "other")
+        self.assertFalse(recorded())
+        event("PostToolUse", "a", tool_response={"success": False})
+        event("PostToolUse", "a")
+        self.assertFalse(recorded())
+        event("PreToolUse", "b")
+        event("PostToolUse", "b", tool_response={"success": True})
+        self.assertFalse(recorded())
+        for index, response in enumerate(({"status": "cancelled"}, {"exit_code": 1}, {"is_error": True})):
+            one.unlink()
+            event("PreToolUse", str(index))
+            one.write_text(args["content"])
+            event("PostToolUse", str(index), tool_response=response)
+            self.assertFalse(recorded())
+        one.unlink()
+        event("PreToolUse", "c")
+        one.write_text(args["content"])
+        event("PostToolUse", "c")
+        self.assertEqual(recorded(), {str(one.resolve())})
+
+    def test_delayed_receipt_cannot_update_a_new_task(self):
+        args = dict(file_path=self.src(), content="class A {}")
+        self.event("PreToolUse", "Write", args)
+        self.assertEqual(self.t("new", "--name", "format", "--level", "小",
+                                "--reason", "单模块格式化，已有验收", "--brief")[0], 0)
+        target = task.active_task(self.proj)
+        cli.write(self.src(), args["content"])
+        self.event("PostToolUse", "Write", args)
+        self.assertEqual(task.load_state(target)["last_source_write"], 0)
+        args["content"] = "class B {}"
+        self.event("PreToolUse", "Write", args)
+        cli.write(self.src(), args["content"])
+        self.event("PostToolUse", "Write", args)
+        state = task.load_state(target)
+        self.assertGreater(state["last_source_write"], 0)
+        self.event("PostToolUse", "Write", args)
+        self.assertEqual(task.load_state(target), state)
+
     def test_blocked_patch_does_not_reserve_the_first_source_file(self):
         patch = "*** Begin Patch\n*** Add File: One.java\n+class One {} // " + "AK" + "IA" + "A"*16 + "\n*** End Patch"
         self.assertEqual(self.check_write("apply_patch", patch)["permissionDecision"], "deny")
         plain = "*** Begin Patch\n*** Add File: Two.java\n+class Two {}\n*** End Patch"
         self.assertEqual(self.check_write("apply_patch", plain), {})
         third = "apply_patch <<EOF\n" + plain.replace("Two", "Three") + "\nEOF"
+        self.assertEqual(self.check_write("Bash", third), {})
+        (Path(self.proj)/"Two.java").write_text("class Two {}\n")
+        self.event("PostToolUse", "apply_patch", {"command": plain})
         self.assertIn("流水线", self.check_write("Bash", third)["permissionDecisionReason"])
 
 

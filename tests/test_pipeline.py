@@ -51,6 +51,17 @@ class PipelineBase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.verdict(PASS)
 
+    def perform_write(self, path, session="s"):
+        payload = dict(session_id=session, tool_name="Write",
+                       tool_input={"file_path": path, "content": "class A {}\n"})
+        for event in ("PreToolUse", "PostToolUse"):
+            if event == "PostToolUse":
+                write(path, payload["tool_input"]["content"])
+            command = [sys.executable, os.path.join(HookRunner.HOOKS, "stage_gate.py")]
+            result = subprocess.run(command, input=json.dumps(dict(payload, hook_event_name=event)),
+                                    capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout, "", result.stderr)
+
     def verdict(self, text):
         write(self.verdict_file, text)
 
@@ -85,7 +96,7 @@ class PipelineBase(unittest.TestCase):
             if stage == "tests":
                 self.assertEqual(self.t("red", "--cmd", "./mvnw test -Dfixture=fail")[0], 0)
             if stage == "impl":
-                self.assertIsNone(task.gate_decision(self.src(), "s"))
+                self.perform_write(self.src())
                 self.assertEqual(self.t("green", "--cmd", "./mvnw test")[0], 0)
             self.advance_ok(tpath, stage)
             if stage == last:
@@ -217,6 +228,8 @@ class TaskCommandTests(PipelineBase):
         self.assertEqual(self.t("green", "--cmd", "./mvnw test")[0], 0)
         self.assertEqual(self.t("review", "impl")[0], 0)
         self.assertIsNone(task.gate_decision(self.src("Other.java"), "s"))
+        self.assertEqual(self.t("review", "impl")[0], 0)
+        self.perform_write(self.src("Other.java"))
         code, _, err = self.t("advance", "impl")
         self.assertEqual(code, 2)
         self.assertIn("绿的全套测试", err)
@@ -326,6 +339,8 @@ class TaskCommandTests(PipelineBase):
 class StageGateTests(PipelineBase):
     def test_without_a_task_second_distinct_file_is_denied(self):
         self.assertIsNone(task.gate_decision(self.src(), "s1"))
+        self.assertIsNone(task.gate_decision(self.src("Another.java"), "s1"))
+        self.perform_write(self.src(), "s1")
         self.assertIsNone(task.gate_decision(self.src(), "s1"))
         decision, reason = task.gate_decision(self.src("Another.java"), "s1")
         self.assertEqual(decision, "deny")
@@ -350,6 +365,8 @@ class StageGateTests(PipelineBase):
         self.assertEqual(self.t("red", "--cmd", "./mvnw test -Dfixture=fail")[0], 0)
         self.advance_ok(tpath, "tests")
         self.assertIsNone(task.gate_decision(self.src(), "s"))
+        self.assertEqual(task.load_state(tpath)["last_source_write"], 0)
+        self.perform_write(self.src())
         state = task.load_state(tpath)
         self.assertEqual(len(state["files_written"]), 1)
         self.assertGreater(state["last_source_write"], 0)
@@ -380,7 +397,8 @@ class StageGateTests(PipelineBase):
         for other in ("", "other"):
             self.assertIsNone(task.active_task(self.proj, other))
             self.assertFalse(task.tests_allowed(self.src(test=True), other))
-            self.assertIsNone(task.gate_decision(self.src("A.java"), other))
+            self.perform_write(self.src("A.java"), other)
+            os.remove(self.src("A.java"))
             self.assertEqual(task.gate_decision(self.src("B.java"), other)[0], "deny")
         self.assertEqual(self.t("end-skip", "--session-id", "other")[0], 2)
         self.assertEqual(self.t("skip", "--reason", "重复跳过", "--session-id", "s")[0], 2)
@@ -530,6 +548,8 @@ class HookIntegrationTests(PipelineBase, HookRunner):
 
     def test_stage_gate_script_denies_second_file(self):
         self.assertIsNone(self.hook("stage_gate.py", self.src()))
+        self.assertIsNone(self.hook("stage_gate.py", self.src("Two.java")))
+        self.perform_write(self.src(), "hs")
         got = self.hook("stage_gate.py", self.src("Two.java"))
         self.assertEqual(got["permissionDecision"], "deny")
         self.assertIn("后端开发流水线闸门", got["permissionDecisionReason"])
@@ -538,7 +558,7 @@ class HookIntegrationTests(PipelineBase, HookRunner):
         test_file = self.src(test=True, name="OrderTest.java")
         self.assertEqual(self.t("skip", "--reason", "直接做", "--session-id", "other")[0], 0)
         self.assertEqual(self.hook("java_guard.py", test_file)["permissionDecision"], "ask")
-        self.assertIsNone(self.hook("stage_gate.py", self.src("One.java")))
+        self.perform_write(self.src("One.java"), "hs")
         self.assertEqual(self.hook("stage_gate.py", self.src("Two.java"))["permissionDecision"], "deny")
         self.assertEqual(self.t("skip", "--reason", "直接做", "--session-id", "hs")[0], 0)
         self.assertIsNone(self.hook("java_guard.py", test_file))

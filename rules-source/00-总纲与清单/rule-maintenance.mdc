@@ -20,5 +20,5 @@ when: 用户明确要求新增、合并、修改、停用个人规则或维护�
 
 ## 验证生效
 
-- 用 `rulehub lint --dups` 和 `rulehub sync --dry-run` 核对差异再同步。V4 核对候选入口和模板，用 `profile.py review` 复核后更新基线、部署，运行 `rulehub audit`。保留依赖分册。Windows 的 rules 与 desktop-mirror 同步更新。
+- 用 `rulehub lint --dups` 和 `rulehub sync --dry-run` 核对差异再同步。V4 核对候选入口和模板，用 `profile.py review` 复核后更新基线、部署，运行 `rulehub audit`。沿实际引用核对依赖和版本，区分可选能力未启用与已启用但不完整。Windows 的 rules 与 desktop-mirror 同步更新。
 - 从实际入口验证应触发和不应触发的场景。涉及写入再测失败保护。执行器改动覆盖事件格式、原反例和同类变体。升级在隔离环境验证迁移、重复安装、恢复和重启回读。检查旧会话跨版本提示和同版去重，不把发出提示计为成功加载。遇到手改或清单异常先保留现场、合并差异。

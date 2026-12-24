@@ -27,10 +27,14 @@ def is_source(path, text=""):
 
 
 def is_test_file(path):
-    name = "/" + path.replace("\\", "/")
-    if name.endswith(".java"):
-        return "/src/test/" in name or bool(re.search(r"(Test|Tests|IT)\.java$", name))
-    return "/src/test/resources/" in name and project_root(path) is not None
+    """只以工程内的测试源集确认测试身份，名称不能豁免生产检查。"""
+    real = os.path.realpath(os.fspath(path).replace("\\", "/"))
+    root = project_root(real)
+    name = (os.path.relpath(real, root) if root else real).replace("\\", "/")
+    source = re.search(r"(?:^|/)src/(main|test)/(.+)$", name)
+    if not source or source[1] != "test":
+        return False
+    return name.endswith(".java") or (root is not None and source[2].startswith("resources/"))
 
 
 def matches_project(root, exe):

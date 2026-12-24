@@ -90,7 +90,6 @@ class TrialHookTests(HookRunner, unittest.TestCase):
             self.assertEqual(self.logged()[-1]["rule"], "java-09-checklist")
 
     def test_stage_gate_logs_but_does_not_block_during_trial(self):
-        from rulehub import task
         with tempfile.TemporaryDirectory() as d:
             proj = os.path.join(d, "shop")
             write(os.path.join(proj, "pom.xml"), "<project/>")
@@ -98,9 +97,11 @@ class TrialHookTests(HookRunner, unittest.TestCase):
             os.makedirs(env["RULEHUB_DEVDOCS"])
             os.environ.update(env)
             self.addCleanup(lambda: [os.environ.pop(k, None) for k in env])
-            for name in ("A.java", "B.java"):
-                task.gate_decision(os.path.join(proj, "src/main/java", name), "s")
             payload = lambda n: {"hook_event_name": "PreToolUse", "session_id": "s", "tool_input": {"file_path": os.path.join(proj, "src/main/java", n)}}
+            first = payload("A.java")
+            self.assertEqual(self.call("stage_gate.py", first, None, env), "")
+            write(first["tool_input"]["file_path"], "class A {}")
+            self.call("stage_gate.py", dict(first, hook_event_name="PostToolUse"), None, env)
             self.assertIn("deny", self.call("stage_gate.py", payload("C.java"), None, env))
             self.assertEqual(self.call("stage_gate.py", payload("C.java"), self.cfg("java-12-pipeline"), env), "")
             self.assertTrue(self.logged()[-1]["trial"])

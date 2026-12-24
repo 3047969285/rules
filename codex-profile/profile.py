@@ -204,6 +204,17 @@ def run(action):
             raise ValueError("当前入口与已核验的源或模板不一致")
         if active_router(HOME) != current_release():
             raise ValueError("当前路由与发行版不一致")
+    if action in ("check", "status"):
+        if not (HERE.parent/"rulehub/audit.py").is_file():
+            raise ValueError("缺少发行版依赖检查模块，无法核验独立能力")
+        sys.path.insert(0, str(HERE.parent))
+        from rulehub.audit import skill_issues
+        problems = skill_issues(HOME)
+        if problems and action == "check":
+            raise ValueError("\n".join(problems))
+        if problems:
+            print("\n".join(problems))
+    if action=="check":
         return
     if action=="preview":
         result=build(base)

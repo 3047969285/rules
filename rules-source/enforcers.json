@@ -140,7 +140,7 @@
   },
   "java-12-pipeline": {
     "hooks": [
-      "stage_gate 检查接口、事务、Mapper 变更与阶段，核对已审文档和工程相对路径",
+      "stage_gate 依据工程源集、接口、事务和 Mapper 变更核对阶段，写后按成功回执和文件差异登记",
       "rulehub task 按等级核对相关用例或红绿结果、评审材料与报告版本，终审核对实现评审与源码、资源和构建输入摘要，支持重开阶段、升级任务和按会话限时跳过"
     ],
     "manual": "难度判断是否合理靠评审员抽查"
@@ -153,6 +153,7 @@
   },
   "rule-maintenance": {
     "hooks": [
+      "rulehub check、audit 和 V4 检查已安装的独立能力及其发行文件",
       "rulehub experiment compare 分别对照首次交付与最终结果，核对退步、稳定性、返工和共同达标耗时，人工确认评测证据",
       "rulehub add 预览条款、预算及三端变动，完整 Mac 版编译 V4 候选入口，rulehub sync 写入前核对规则源版本"
     ],

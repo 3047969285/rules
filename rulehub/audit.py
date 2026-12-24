@@ -7,11 +7,54 @@ import os
 import subprocess
 import sys
 
-from . import config, enforcers, targets
+from . import config, enforcers, files, targets
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+# 随发行版提供，插件缓存无需包含独立能力的第二份正文。
+SKILL_FILES = {
+    "frontend-design": {
+        "SKILL.md": "acec1de040e2ab28b81a36d4c566bb0f5d76c8e6628a8951eda49765e19c8fbc",
+        "agents/openai.yaml": "fe94c337696781bef1f7a74955d49bac2d057e0954528420dccbd17e974a33e7",
+        "references/interaction.md": "ce22bbf3bd445929edeb290a8712538c67be2d376e3e55f1572d93c1d2f90770",
+        "references/verify.md": "ce342af187e5c4e3b0df44f8501dbbb835761b8f26799409a1f6e2372afeeed8",
+        "references/visual.md": "bf6a2b3701f0ae2e2c9f3f5a83a9d29a0422874953ce8dcf4f1944b4c4f539ba"
+    },
+    "game-reference-modeling": {
+        "SKILL.md": "1c767c1c0f68f9e18b34bbc814b1847f41f58e7c362f3952326a48314be2c3ab",
+        "agents/openai.yaml": "ec9de6b306c1047f967cbba379364f2b881bef3b443f123e22cc2b0d8e9b4c1b",
+        "scripts/audit_model.py": "93123aa7eee388b9ba1effdc0cf70c137e3b4466e165031bd8872290a9ba7797",
+        "scripts/render_views.py": "41d6943533c32ae22a28412be63293c3b54f57f4b0e9caf0e8da10c50e8b479f",
+        "scripts/view_records.py": "a03279c2b178c4fca4ef85c8f3e8c38356de084e5652effd330edf5a69c62382"
+    }
+}
+
+
+def skill_issues(root):
+    """缺省的可选能力只提示回退。已安装则逐项核对发行文件，不导入本地代码。"""
+    issues, absent = [], []
+    base = Path(root)/"skills"
+    for name, expected in SKILL_FILES.items():
+        directory = base/name
+        if not directory.exists() and not directory.is_symlink():
+            absent.append(name)
+            continue
+        for relative, digest in expected.items():
+            key = name + "/" + relative
+            try:
+                data = files.read(files.child(base, key))
+                if data is None:
+                    issues.append("依赖文件缺失 " + key)
+                elif sha(data) != digest:
+                    issues.append("依赖文件与发行版不一致 " + key)
+            except (OSError, files.Conflict):
+                issues.append("无法核验依赖文件 " + key)
+    if absent:
+        print("可选能力未安装，使用分册回退，未核验 " + "、".join(absent))
+    return issues
 
 
 def override_issues(home):
@@ -43,7 +86,7 @@ def override_issues(home):
     return issues
 
 
-def report(args, rules, src):
+def report(args, rules, src, known=()):
     auto, manual, missing, gaps, stale = enforcers.report(rules, enforcers.load(src))
     external, prompt, local = [], [], []
     for key, entry in auto.items():
@@ -77,7 +120,9 @@ def report(args, rules, src):
                 result = subprocess.run([sys.executable, "-B", str(compiler), "check"],
                     env=dict(os.environ, CODEX_HOME=str(root.absolute())), capture_output=True, timeout=10)
                 if result.returncode:
-                    issues.append("V4 入口、模板或路由不一致，请核对 profile.py status")
+                    details = result.stderr.decode(errors="replace").strip().splitlines()
+                    if not details or any(line not in known for line in details):
+                        issues.append("V4 入口、模板或路由不一致，请核对 profile.py status")
             except subprocess.TimeoutExpired:
                 issues.append("V4 本地复验超时")
         print("实际信任与运行状态需另查客户端 Hooks 和事件记录")
