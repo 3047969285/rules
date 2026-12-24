@@ -129,7 +129,7 @@ class PackageTests(Base):
         self.assertFalse(issues)
         games = [rule for rule in rules if rule.id == "game-design"]
         self.assertEqual([rule.kind for rule in games], ["ondemand"])
-        for term in ("推倒重写", "人物", "对白", "后果", "可玩"):
+        for term in ("人物", "对白", "后果", "可玩", "起点和保留项", "空场景重导"):
             self.assertIn(term, games[0].body)
         code, _, err = run("--source", str(source), "package", self.out)
         self.assertEqual(code, 0, err)
@@ -143,8 +143,8 @@ class PackageTests(Base):
                 with self.subTest(platform=platform, client=client):
                     guide = self.read(platform, client, entry)
                     self.assertIn("rs-game-design", guide)
-                    self.assertNotIn("开放式创作默认大改", guide)
-                    self.assertIn("开放式创作默认大改", games[0].body)
+                    self.assertNotIn("开放式创作默认大改", games[0].body)
+                    self.assertNotIn("可以推倒重写", games[0].body)
                     self.assertIn("game-reference-modeling", guide)
                     self.assertIn("同角度渲染", games[0].body)
                     self.assertIn("相同零件共享网格", games[0].body)

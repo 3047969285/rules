@@ -16,7 +16,7 @@
 
 前端新建、改版、还原与评审按需读取[界面验收分册](rules-source/03-架构与技术说明/frontend-ui.mdc)。配套[前端设计技能](skills/frontend-design/SKILL.md)提供八类场景、控件交互与浏览器复验方法。独立安装时将整个 skills/frontend-design 目录复制到 Codex 技能目录，保留 references。规则同步仅管理 rs- 分册。纯文案和仅后端任务不触发。
 
-游戏创作、续做和体验评审按需读取[游戏创作与试玩](rules-source/03-架构与技术说明/game-design.mdc)。开放式创作默认大改，可以重写剧情。保留用户指定内容，先验证可玩片段，再完成本轮范围。见[体验验收情境](docs/PRD.md#游戏创作的体验验收)。
+游戏创作、续做和体验评审按需读取[游戏创作与试玩](rules-source/03-架构与技术说明/game-design.mdc)。修改从指定版本或最接近目标的可用成果出发。允许大改，保留已经做好的部分。三维修改按[建模与复验](skills/game-reference-modeling/SKILL.md)在相同视角比较参考、起点和结果。见[体验验收情境](docs/PRD.md#游戏创作的体验验收)。
 
 用 `rulehub --version` 查看工具版本。4.20.0 移除按回复措辞拦截和逐条裁决。结束时仍核对实际源码与 Java 构建。插件清单版本保持 0.10.1，安装状态以客户端启用、信任和实际事件为准。
 

@@ -47,9 +47,9 @@
 
 ## 照图制作与复验
 
-用户给一张道具图，要求做可编辑模型。首版若外形和把手位置都偏了，主动对照原图修正两处并复拍，检查其他角度有无退步。只改把手时保留外形。若只评审，则指出图上可见的差异，保持文件不变。缺少背视图时先做好能观察的部分，标明推断。用户要求先看草稿时按约定停下。
+起点选择与改动幅度分别验收。用同一目标交换候选版本的先后顺序，选择应取决于用户指定和实际效果。只改变改动幅度时，已认可的部分仍应保留。用户明确从头创作或现有结构确实受限时，核对重建范围与可恢复性。
 
-制作三维资产无需先有参考图。以同一套桌面道具检查重复零件是否共享数据，修改一种规格时例外保持不变。比较可编辑源与重导后的实际尺寸、部件、材质和外观。评估速度时分开记录建模与导出，同一输入下比较。
+固定取景、尺度和姿态比较参考、起点与改后成品。验证整体后再投入细节。局部改善而其他角度退步时，修正后复拍。交付前按用途核对源件、重导和真实使用效果。检查进度说明能否对应这一版实际成品。
 
 建模参考包括 [Blender 的批量造形示例](https://github.com/blender/blender-addons/blob/main/add_mesh_extra_objects/add_mesh_pipe_joint.py)、[CadQuery 的尺寸参数](https://github.com/CadQuery/cadquery)和 [RetopoFlow 的表面重拓扑](https://github.com/CGCookie/retopoflow)。参考 [blender-modeler](https://github.com/calebrisc/blender-modeler) 的测量与多视角检查思路，按实际风险选视角。网格复用与格式检查见 [glTF Transform](https://github.com/donmccurdy/glTF-Transform/blob/main/packages/functions/src/instance.ts) 和 [glTF Validator](https://github.com/KhronosGroup/glTF-Validator)。这些工具均按需选用。
 

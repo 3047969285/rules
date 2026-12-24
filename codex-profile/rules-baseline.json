@@ -5,10 +5,10 @@
   "rs-01-allow-explicit-intimacy": "310c0ff1659dabea8492c35bf2e77ac53dd5097e2a95f95622d928fd3538c07a",
   "rs-agent-exec-minimal": "d02463085d7d132035d28b70ef78df539fae5f77e2838a0d7f856893be8289f1",
   "rs-chinese-only": "d3c44558288af903484084f7189744727b5b414c1081e323063c4b4d5590bb45",
-  "rs-cost-effective-models": "15c201882efcc0d9c77ae25164fd1a313f9b47dd0c7171f4d8b0843d4055f558",
+  "rs-cost-effective-models": "b238483817c71952d2b2a7b1866b0b15db47733a1e2dc8dc2fc5764af828d548",
   "rs-experiment": "26a0671dd5cd33e0f53d667e0c70fbee0613485cfc1ce04bafff5c28380864c0",
-  "rs-frontend-ui": "3c2c8753727d27a85b0c8f7c2339645e819127eafd1549826ceadd34c5ddc111",
-  "rs-game-design": "263976b31f93d7f441deb45ce9908c3a4aefc09971a6e38c04931de4bce5b809",
+  "rs-frontend-ui": "a3ba2f3b4de8d97c79434e7940560610152d2691c9578ea7ea6b482ff59b53d0",
+  "rs-game-design": "528c381e88a49fd55d91337343acc04a81b6b05e6d87b4338e6ba4908087ae63",
   "rs-java-01-arch": "853fa2de2cd140432d1ae3f86bc810744e1bbde6e0f804b022ccce8fa155b551",
   "rs-java-02-controller-service": "a46da11e8666961a37299d2ef32cb75e67241e2113f27a7c5e86b673682b3c20",
   "rs-java-03-mapper-xml": "4cc2cf02ac783691b354e31d3785e7a9f987910c8910c6d5cbada2c30cf61f29",
@@ -21,10 +21,10 @@
   "rs-java-10-config-boundary": "9cc1e35440ffbe0204fae75d68e91ff44a29ee28c5acba8b530611bfd65f09c3",
   "rs-java-11-artifact-boundary": "7df16bbba71a1aa4a3ecd47ff944fd05363a2da2b99209046d47d8c81f0ee528",
   "rs-java-12-pipeline": "ab9722e1f85fa56914d22ea8a8f462e406a647f53472e448449b7cc761b64836",
-  "rs-quality-gate-advisor": "5f6e56f0f3c6eba3b24ba781224a64709f5876f349db4484809ecb0a9008dbb4",
+  "rs-quality-gate-advisor": "1945ec96263b64be19bdebc7462f7b562a8c4feebae907da1ba7e507c2957871",
   "rs-reasoning-integrity": "e97352efb3cf34a7f86276ceaf02e033692d83a79c05ebe0d2835cccfddea489",
   "rs-reply-style-girlfriend-pro": "08f332e8ae91857014ad8170bed47ef6499b3ac1bb35c8f3b5cd30cad15543f5",
-  "rs-rule-maintenance": "c48553a4d5a65f0a7cd28f89fb6bf8b11842d79bd612fe31d7f5725893dfd8a9",
+  "rs-rule-maintenance": "55af638b1a43659d2f2019fea661822dae5d0d35cdad68bce065bafad86e25f5",
   "rs-solution-explanation-detail": "e75cd1cd00e2f5d7f39c5027781f99d8f26dd180fe8c001511f92ebdbe0d1afb",
-  "rs-windows-automation": "ba2fc03cc876bad4ec25cb7f8b33752d7404f35c43e4609008a39009d86d2bc4"
+  "rs-windows-automation": "6f34ffabcc366df9737e6815588931d74bf5f006607c51aaf4778673cf00ec15"
 }

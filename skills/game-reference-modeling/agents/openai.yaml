@@ -1,0 +1,4 @@
+interface:
+  display_name: "三维资产制作与参考图还原"
+  short_description: "按用途选建模工具，复用网格和材质，按目标镜头查验成品"
+  default_prompt: "使用 $game-reference-modeling 制作可编辑三维资产，按用途选择工具。有原图时按图还原，核对交付效果并持续修正。"
