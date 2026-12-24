@@ -73,7 +73,9 @@ def build(data, reviewed=None, baseline=None, skills=None):
             raise ValueError("分册缺失或与审核版本不一致，请用同版 rule-hub 同步后再试 "+name)
     personal = (prefix + "\n" + suffix).replace("；", "。").splitlines()
     template = compose(block, names, set(personal))
-    body = (prefix + template + suffix).encode()
+    # 专项分册正文变化时，目录和常驻正文可能完全相同。将审核过的分册集计入入口版本。
+    edition = digest(json.dumps(baseline, sort_keys=True, separators=(",", ":")).encode())[:20]
+    body = (prefix + template + f"\n\n<!-- rulehub-skills {edition} -->" + suffix).encode()
     result = f"<!-- codex-profile-v4 {digest(body)} {digest(data)} -->\n".encode()+body
     if len(result)>32768:
         raise ValueError("超出入口大小预算")
@@ -154,14 +156,43 @@ def install(action, old, before, result):
     if all(before[p]==v for p,v in desired.items()):
         print("入口文件已安装，内容一致")
         if action=="deploy":
-            print("文件已就绪，请在 Codex 设置的 Hooks 中确认新路由已受信任且未重复。")
+            print("本机核对入口和会话版本，插件检查同步状态。实际调用以客户端为准。")
         return
     if build(BASE.read_bytes())!=result:
         raise ValueError("规则已变化，请重试")
     apply(HOME,before,desired)
-    print("Codex 入口写入并校验成功，请新开会话。")
-    if action=="deploy":
-        print("在 Codex 设置的 Hooks 中审查 Local Codex routing v4。保持 rule-hub 的 UserPromptSubmit 停用，其余检查保持不变。")
+    print("Codex 入口已写入并校验。")
+    if action=="deploy" and existing != new:
+        print("本机 Hook 已更新，请在 Codex 的 Hooks 中审查 Local Codex routing v4。")
+    elif action=="deploy":
+        print("Hook 定义未变。启用后，旧会话下次提交时可核对新版本。")
+
+
+def show_status(old, result):
+    """只读区分已部署的文件、核对提示和客户端信任。"""
+    if old is None:
+        print("当前使用原版，未启用精简入口")
+    elif old.startswith(b"<!-- codex-profile-v3 "):
+        print("已安装 V3，V4 尚未启用")
+    elif old!=result:
+        raise ValueError("入口与当前规则有差异，请重新核对或恢复")
+    else:
+        print("入口文件已安装，内容一致")
+    router=active_router(HOME)
+    expected=current_release()
+    print("本机入口检查", "与 V4 一致" if router==expected else "未安装" if not router else "需更新")
+    if router == expected and old == result:
+        from codex_router import STATE, read_versions, verified_version
+        try:
+            version = verified_version(HOME)
+            sent = read_versions(HOME/STATE)
+            print("用户规则版本", version, "已发出本版核对提示的缓存会话数",
+                  sum(stamp == version for stamp in sent.values()), "（不代表模型已读取）")
+        except (OSError, ValueError, RecursionError):
+            print("会话版本记录不可用，保留原件。无法确认版本提示是否发出。")
+    if router and (HOME/"config.toml").is_file():
+        from health import diagnose
+        print(diagnose(HOME,router[HOME/"hooks.json"]))
 
 
 def run(action):
@@ -189,7 +220,7 @@ def run(action):
         desired={p:None for p in reversed(router)}
         desired[OUT]=None
         apply(HOME,before,desired)
-        print("已恢复原始入口。若曾手动停用旧提示路由，请按需在 Codex 中恢复。")
+        print("已恢复原始入口。插件同步检查设置保持不变。")
         return
     if action not in ("status","enable","deploy"):
         raise ValueError("未知操作")
@@ -201,20 +232,7 @@ def run(action):
     result=build(base)
     print("入口字节数",len(base),"→",len(result))
     if action=="status":
-        if old is None:
-            print("当前使用原版，未启用精简入口")
-        elif old.startswith(b"<!-- codex-profile-v3 "):
-            print("已安装 V3，V4 尚未启用")
-        elif old!=result:
-            raise ValueError("入口与当前规则有差异，请重新核对或恢复")
-        else:
-            print("入口文件已安装，内容一致")
-        router=active_router(HOME)
-        expected=current_release()
-        print("按需路由文件", "与 V4 一致" if router==expected else "未安装" if not router else "需更新")
-        if router and (HOME/"config.toml").is_file():
-            from health import diagnose
-            print(diagnose(HOME,router[HOME/"hooks.json"]))
+        show_status(old, result)
         return
     install(action, old, before, result)
 

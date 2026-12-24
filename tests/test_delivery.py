@@ -459,6 +459,40 @@ class StopQualityTests(HookRunner, unittest.TestCase):
         self.assertIn("参数过多", note["systemMessage"])
         self.assertNotIn("decision", note)
 
+    def test_confirmed_directory_alias_obeys_scope_and_checks_once(self):
+        from rulehub import preflight
+        real = self.root/"external-project"
+        real.mkdir()
+        alias = self.cwd/"project-link"
+        alias.symlink_to(real, target_is_directory=True)
+        source = real/self.path.name
+        source.write_bytes(self.path.read_bytes())
+        linked = alias/source.name
+        for item in (linked, linked.relative_to(self.cwd)):
+            self.assertEqual(json.loads(self.run_stop(item) or "{}").get("decision"), "block")
+        self.assertEqual(self.run_stop(linked, success=False), "")
+        config = self.root/"scope.json"
+        with patch.dict(os.environ, RULEHUB_CONFIG=str(config)):
+            config.write_text(json.dumps({"quality_scope": [str(self.cwd)]}))
+            self.assertEqual(preflight.notice([str(linked)], str(self.cwd)), "")
+            config.write_text(json.dumps({"quality_scope": [str(real)]}))
+            issues = []
+            preflight.notice([str(linked), str(linked.relative_to(self.cwd))], str(self.cwd), violations=issues)
+            self.assertEqual(len(issues), 1)
+
+    def test_directory_alias_never_extends_to_neighbor_or_nested_escape(self):
+        target = self.root/"external"
+        target.mkdir()
+        alias = self.cwd/"mounted"
+        alias.symlink_to(target, target_is_directory=True)
+        neighbor = self.root/"elsewhere"
+        neighbor.mkdir()
+        (neighbor/self.path.name).write_bytes(self.path.read_bytes())
+        (target/"nested").symlink_to(neighbor, target_is_directory=True)
+        for path in (alias/".."/"elsewhere"/self.path.name, alias/"nested"/self.path.name,
+                     neighbor/self.path.name):
+            self.assertNotIn("decision", json.loads(self.run_stop(path) or "{}"))
+
     def test_trial_logs_no_contents_and_does_not_warn(self):
         self.assertEqual(self.run_stop(self.path, trial=True), "")
         row = json.loads((self.root/"log").read_text())

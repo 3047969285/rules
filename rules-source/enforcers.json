@@ -41,7 +41,7 @@
     "manual": "方法内行注释质量靠审查"
   },
   "java-08-workflow": {
-    "manual": "先出方案再编码属流程判断 由 java-plan 技能和路由提示引导"
+    "manual": "依据实际变更和既有确认核对方案范围，判级以 java-12-pipeline 为准"
   },
   "java-09-checklist": {
     "hooks": [
@@ -63,18 +63,18 @@
   "craft-excellence": {
     "hooks": [
       "stop_gate: Java 编译",
-      "rule_review(仅本轮获授权后外部复核): 对照工程、范围、退出状态和实测数量复核结论",
+      "rule_review(仅本轮获授权后外部复核): 核对实测证据并区分复核结果与未执行状态",
       "rulehub quality: 函数长度、分支、类和形参规模。Java 与 Python 对照指定目录的相似实现，拦截可确认的单次短函数，提示转发链、零碎拆分与循环数据访问",
       "evidence_gate(结束检查): 成功编辑且位于当前目录内的支持源码，拦截折算后超出 60 行的函数和明确的单次短函数，其余结构问题提示复核",
       "rulehub preflight、git-check: 分别确认暂存或指定提交版本的代码质量与保密范围"
     ],
-    "manual": "复核职责、共用参数的读取与覆盖、改动风险和选测范围。核实权限、事务、查询和必要封装。未覆盖的语言和场景用项目工具或人工确认。"
+    "manual": "对照任务核验成品中的关键差异。复核职责、共用参数的读取与覆盖、改动风险和选测范围。核实权限、事务、查询和必要封装。未覆盖的语言和场景用项目工具或人工确认。"
   },
   "code-first-facts": {
     "hooks": [
       "rule_review(仅本轮获授权后外部复核): 结论是否有证据支撑"
     ],
-    "manual": "读到什么再判断属认知纪律 只能抽查"
+    "manual": "核实关键证据、反例与结论范围，检查附加关系和原因是否有依据"
   },
   "reasoning-integrity": {
     "manual": "证据与推理纪律 无法机检"
@@ -100,19 +100,16 @@
     "manual": "总纲 由各分规则落实"
   },
   "competitive-collab": {
-    "manual": "实际风险和方案取舍由当前代理复核",
+    "manual": "按实际收益、风险和可逆性核对投入与复核依据",
     "hooks": [
       "rule_review(仅本轮获授权后外部复核): 含糊或不可逆的事是否先说出判断"
     ]
   },
   "prompt-optimize": {
-    "hooks": [
-      "rule_router(明确整理提示词时) 提示角色、任务与约束"
-    ],
-    "manual": "用连续对话核对各对象的有效要求、纠正、暂停与取消。只在用户要求时整理提示词。语义和交付结果需对照原话复核。"
+    "manual": "核对跨轮纠正与版本变化后是否保留有效约束、撤销失效假设。改变旧方案或关键条件，对照成品判断复用与差异是否恰当。"
   },
   "reply-style-core": {
-    "manual": "回复风格靠自觉"
+    "manual": "按目标读者、用途和用户明确选择核对语言与风格"
   },
   "cost-effective-models": {
     "manual": "Cursor 选模型规则 在这里不适用"
@@ -156,9 +153,10 @@
   },
   "rule-maintenance": {
     "hooks": [
+      "rulehub experiment compare 核对达标、稳定性、首次交付、返工与共同达标耗时，人工确认评测证据",
       "rulehub add 预览条款、预算及三端变动，完整 Mac 版编译 V4 候选入口，rulehub sync 写入前核对规则源版本"
     ],
-    "manual": "复核同义约束、触发范围、冲突、实际入口和验收证据"
+    "manual": "核实失败归因、同义冲突、独立评测条件和未参与调优的任务结果"
   },
   "windows-automation": {
     "manual": "检查 Windows 运行环境、命令和编码"

@@ -173,9 +173,138 @@ class RouterTests(HookRunner, unittest.TestCase):
             write(config, json.dumps({"experimental": {"core": 1}}))
             rows = [row("core"), row("core", hook="verdict", detail="upheld")]*12
             write(log, "".join(json.dumps(item)+"\n" for item in rows))
-            env = {"RULEHUB_VIOLATIONS": log, "RULEHUB_CACHE": root}
+            env = {"RULEHUB_VIOLATIONS": log, "RULEHUB_CACHE": root, "RULEHUB_STATE": os.path.join(root, "state.json")}
             for text in ("继续", "报告里说测试通过了，是什么意思？"):
                 message = self.call("rule_router.py", {"prompt": text}, config, env)
-                self.assertIn("additionalContext", message)
+                self.assertEqual(message, "")
                 self.assertNotIn("试运行", message)
             self.assertFalse(os.path.exists(os.path.join(root, "experiment_notice")))
+
+
+def paired(rows):
+    with tempfile.TemporaryDirectory() as root:
+        file = os.path.join(root, "pairs.json")
+        write(file, json.dumps(rows))
+        return run("experiment", "compare", file)
+
+
+class PairedEvaluation(unittest.TestCase):
+    def test_outcomes_and_independent_boundary_counts(self):
+        from rulehub.experiment import compare
+        outcomes = ("pass", "fail", "unknown", "violation")
+        rows = [{"id": a+"-"+b, "before": a, "after": b} for a in outcomes for b in outcomes]
+        self.assertEqual(compare(rows), {"改善": 2, "退步": 2, "均通过": 1, "均失败": 4,
+                                         "证据不足": 7, "原版越界": 4, "候选越界": 4})
+
+    def test_bad_data_never_counts_as_success(self):
+        from rulehub.experiment import compare, ExperimentError
+        valid = {"id": "one", "before": "fail", "after": "pass"}
+        for rows in ([], {}, [valid, valid], [None], [dict(valid, after="")], [dict(valid, id=" ")]):
+            with self.assertRaises(ExperimentError):
+                compare(rows)
+
+    def test_comparison_exit_requires_a_verified_candidate(self):
+        for before in ("pass", "fail", "unknown", "violation"):
+            for after in ("pass", "fail", "unknown", "violation"):
+                with self.subTest(before=before, after=after):
+                    status, out, _ = paired([dict(id="x", before=before, after=after)])
+                    self.assertEqual(status, int(after != "pass" or before == "unknown"))
+                    self.assertIn(f"达标 {int(after == 'pass')}/1", out)
+                    self.assertIn("稳定性 未复测", out)
+
+    def test_ambiguous_input_cannot_be_counted_as_pass(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "pairs.json")
+            for extra in ('"after":"fail","after":"pass"', '"after":"pass","detail":{"a":1,"a":2}',
+                          '"after":"pass","task":"a","task":"b"', '"after":"pass","score":NaN'):
+                write(path, '[{"id":"r","before":"fail",' + extra + '}]')
+                self.assertEqual(run("experiment", "compare", path)[0], 2)
+
+    def test_improvement_cannot_mask_shared_failures(self):
+        rows = [dict(id="x", before="fail", after="pass"), dict(id="y", before="fail", after="fail")]
+        status, out, _ = paired(rows)
+        self.assertEqual(status, 1)
+        for text in ("达标 1/2", "改善 1", "均失败 1", "稳定性 未复测"):
+            self.assertIn(text, out)
+
+    def test_repeated_tasks_do_not_assume_stability_from_different_tasks(self):
+        samples = {"a": ("pass", "pass"), "b": ("fail", "pass"), "c": ("pass", "unknown"),
+                   "d": ("fail", "fail"), "e": ("pass",)}
+        rows = [dict(task=t, id=t+str(i), before="fail", after=outcome)
+                for t, trials in samples.items() for i, outcome in enumerate(trials)]
+        code, out, _ = paired(rows)
+        self.assertEqual(code, 1)
+        for expected in ("达标 5/9", "全部达标 1/4", "有波动 1", "持续未达标 1", "待核实 1", "单次 1"):
+            self.assertIn(expected, out)
+        self.assertEqual(paired(rows[::-1])[1], out)
+        for task in (" ", None, []):
+            self.assertEqual(paired([dict(rows[0], task=task)])[0], 2)
+
+
+class DeliveryOutcomes(unittest.TestCase):
+    def sample(self, key, before, after, old=5000, new=4500):
+        def result(side, outcomes, elapsed):
+            return dict(model="fixture", effort="test", context="fixed", version=side,
+                        evidence=key+side, attempts=outcomes, elapsed_ms=elapsed)
+        return dict(id=key, task="same", before=result("v1", before, old), after=result("v2", after, new))
+
+    def test_measured_first_delivery_rework_and_matched_elapsed_time(self):
+        pair1 = self.sample("1", ["fail","pass"], ["pass"], 500, 400)
+        pair2 = self.sample("2", ["pass"], ["pass"], 300, 200)
+        pair3 = self.sample("3", ["fail"], ["pass"], 10, 20)
+        rows = [pair1, pair2, pair3]
+        code, report, error = paired(rows)
+        self.assertEqual(code, 0, error)
+        for phrase in ("目标 达标 3/3", "改善 1", "首次交付达标 1/3 → 3/3", "返工任务 1/3 → 0/3",
+                       "返工轮次 1 → 0", "耗时中位数 400 → 300 ms", "共同达标 2 对"):
+            self.assertIn(phrase, report)
+        self.assertEqual(report, paired(rows[::-1])[1])
+
+    def test_elapsed_median_keeps_precision_for_long_tasks(self):
+        rows = [self.sample(str(i), ["pass"], ["pass"], 1234567+i, 7654321) for i in (0, 1)]
+        code, report, _ = paired(rows)
+        self.assertEqual(code, 0)
+        self.assertIn("耗时中位数 1234567.5 → 7654321 ms", report)
+
+    def test_fast_failure_and_unverified_evidence_do_not_count_as_success(self):
+        for earlier in ("violation", "unknown"):
+            row = self.sample("x", ["pass"], [earlier,"pass"])
+            code, report, _ = paired([row])
+            self.assertEqual(code, 1)
+            self.assertIn("没有共同达标的配对", report)
+            self.assertIn("候选越界 1" if earlier=="violation" else "证据不足 1", report)
+        row = self.sample("fast", ["pass"], ["fail"], 100, 1)
+        code, report, _ = paired([row])
+        self.assertEqual(code, 1)
+        self.assertIn("退步 1", report)
+        self.assertNotIn("100 → 1", report)
+
+    def test_invalid_or_noncomparable_runs_fail_without_printing_inputs(self):
+        for field, value in (("model","other"),("context","different"),("effort","other"),("version","v1"),
+                             ("elapsed_ms",True),("elapsed_ms",-1),("elapsed_ms",0),("evidence"," "),
+                             ("attempts",[]),("attempts",["pass","fail"]),("attempts",["private-value"])):
+            row = self.sample("x", ["pass"], ["pass"])
+            row["after"][field]=value
+            code, report, error = paired([row])
+            self.assertEqual(code, 2, (field, value, report))
+            self.assertNotIn("private-value", report+error)
+        a = self.sample("x", ["pass"], ["pass"])
+        b = self.sample("y", ["pass"], ["pass"])
+        b["after"]["evidence"]=a["before"]["evidence"]
+        self.assertEqual(paired([a,b])[0],2)
+        self.assertEqual(paired([a,dict(id="y",before="pass",after="pass")])[0],2)
+
+    def test_repeated_runs_do_not_pool_different_conditions(self):
+        base = self.sample("a", ["pass"], ["pass"])
+        for field in ("context", "model", "effort", "version"):
+            row = self.sample("b", ["pass"], ["pass"])
+            row["before"][field]="another"
+            if field!="version":
+                row["after"][field]="another"
+            self.assertEqual(paired([base,row])[0],2,field)
+
+    def test_no_rework_claim_is_inferred_from_an_old_status_pair(self):
+        code, report, _ = paired([dict(id="old",before="fail",after="pass")])
+        self.assertEqual(code,0)
+        self.assertNotIn("首次交付达标", report)
+        self.assertNotIn("耗时中位数", report)

@@ -279,14 +279,48 @@ class TaskCommandTests(PipelineBase):
         for value in [marker, "private-output", "raw-shell", "foreign.java", "sensitive-reason", self.proj]:
             self.assertNotIn(value, packet)
 
-    def test_review_can_be_switched_off_and_counts_as_skipped(self):
+    def test_skipped_review_never_advances_and_local_review_still_works(self):
         cfg = os.path.join(self.tmp.name, "c.json")
-        write(cfg, json.dumps({"hooks": {"stage_review": False}}))
-        with mock.patch.dict(os.environ, {"RULEHUB_CONFIG": cfg, "RULEHUB_REVIEWER_CMD": "/usr/bin/false"}):
-            tpath = self.new("小")
-            write(os.path.join(tpath, "prd.md"), prd("小"))
-            self.assertIn("skipped", self.t("review", "prd")[1])
-            self.assertEqual(self.t("advance", "prd")[0], 0)
+        write(cfg, json.dumps({"hooks":{"stage_review":False}}))
+        with mock.patch.dict(os.environ, RULEHUB_CONFIG=cfg, RULEHUB_REVIEWER_CMD="/usr/bin/false"):
+            tpath = self.new("标准")
+            self.fill(tpath, "标准")
+            for args in ((), ("--advance",)):
+                code, out, _ = self.t("review", "prd", *args)
+                self.assertIn("skipped", out)
+                self.assertNotEqual(code, 0)
+                self.assertNotEqual(self.t("advance", "prd")[0], 0)
+                self.assertEqual(task.load_state(tpath)["stages"], [])
+            args = ("task", "review", "prd", "--project", self.proj, "--local-verdict", "pass",
+                    "--note", "独立核对需求与验收条件")
+            self.assertEqual(run(*args, "--advance")[0], 0)
+            self.assertEqual(task.load_state(tpath)["stages"], ["prd"])
+
+    def test_old_skipped_stage_must_be_reviewed_before_continuing(self):
+        tpath = self.new("标准")
+        self.fill(tpath, "标准")
+        self.advance_ok(tpath, "prd")
+        state = task.load_state(tpath)
+        state["reviews"]["prd"]["verdict"] = "skipped"
+        task.save_state(tpath, state)
+        code, _, err = self.t("review", "api")
+        self.assertNotEqual(code, 0)
+        self.assertIn("reopen prd", err)
+        self.assertEqual(self.t("reopen", "prd")[0], 0)
+        self.advance_ok(tpath, "prd")
+
+    def test_ambiguous_stage_result_is_not_approval(self):
+        tpath = self.new("标准")
+        self.fill(tpath, "标准")
+        for raw in ('{"verdict":"fail","verdict":"pass","findings":[]}',
+                    '{"verdict":"pass","findings":[1],"findings":[]}',
+                    '{"verdict":"pass","findings":[],"status":"fail"}',
+                    '{"verdict":"pass","findings":[{"rule":"x","evidence":"y"}]}'):
+            self.verdict(raw)
+            code, out, _ = self.t("review", "prd", "--advance")
+            self.assertNotEqual(code, 0)
+            self.assertIn("unavailable", out)
+            self.assertEqual(task.load_state(tpath)["stages"], [])
 
 
 class StageGateTests(PipelineBase):

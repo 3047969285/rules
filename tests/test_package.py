@@ -99,19 +99,29 @@ class PackageTests(Base):
         self.assertFalse(os.path.exists(stale))
         self.assertEqual(self.package("--check")[0], 0)
 
-    def test_conversation_rule_is_in_each_client_without_hooks(self):
+    def test_each_rule_is_available_in_its_own_scope_without_hooks(self):
         source = Path(__file__).resolve().parents[1] / "rules-source"
         rules, issues = load_rules(source)
         self.assertFalse(issues)
-        shared = next(rule for rule in rules if rule.id == "prompt-optimize")
-        self.assertTrue(shared.always)
+        self.assertTrue(next(r for r in rules if r.id == "prompt-optimize").always)
         code, _, err = run("--source", str(source), "package", self.out)
         self.assertEqual(code, 0, err)
         for platform in ("Mac", "Windows"):
-            for path in ("codex/AGENTS.rulehub.md", "Claude/rules/rs-prompt-optimize.md",
-                         "cursor/rulehub/user-rules-paste.txt"):
-                with self.subTest(platform=platform, path=path):
-                    self.assertEqual(self.read(platform, path).count(shared.body.strip()), 1)
+            for rule in rules:
+                name = targets.sid(rule)
+                entry = ("codex/AGENTS.rulehub.md", f"Claude/rules/{name}.md",
+                         "cursor/rulehub/user-rules-paste.txt")
+                skill = f"skills/{name}/SKILL.md"
+                detail = (f"codex/{skill}", f"Claude/{skill}" if rule.kind == "ondemand" else entry[1],
+                          f"cursor/rules/{name}.mdc")
+                with self.subTest(platform=platform, rule=rule.id):
+                    for path in entry if rule.always else detail:
+                        self.assertEqual(self.read(platform, path).count(rule.body.strip()), 1, path)
+                    if not rule.always:
+                        for path in (entry[0], entry[2]):
+                            self.assertNotIn(rule.body.strip(), self.read(platform, path), path)
+            paste = next((source/"extra").glob("USER-RULES-*.txt"))
+            self.assertEqual(paste.read_text(), self.read(platform, "cursor/rulehub/user-rules-paste.txt"))
 
     def test_game_design_is_discoverable_but_not_always_loaded(self):
         source = Path(__file__).resolve().parents[1] / "rules-source"
@@ -125,7 +135,7 @@ class PackageTests(Base):
         self.assertEqual(code, 0, err)
         routes = {
             "codex": ("AGENTS.rulehub.md", "skills/rs-game-design/SKILL.md"),
-            "Claude": ("rules/rs-craft-excellence.md", "skills/rs-game-design/SKILL.md"),
+            "Claude": ("rules/rs-00-core-digest.md", "skills/rs-game-design/SKILL.md"),
             "cursor": ("rulehub/user-rules-paste.txt", "rules/rs-game-design.mdc"),
         }
         for platform in ("Mac", "Windows"):
@@ -133,9 +143,8 @@ class PackageTests(Base):
                 with self.subTest(platform=platform, client=client):
                     guide = self.read(platform, client, entry)
                     self.assertIn("rs-game-design", guide)
-                    self.assertIn("开放式创作默认大改", guide)
-                    self.assertIn("只改", guide)
-                    self.assertIn("优先解决最影响效果的差距", guide)
+                    self.assertNotIn("开放式创作默认大改", guide)
+                    self.assertIn("开放式创作默认大改", games[0].body)
                     self.assertIn("game-reference-modeling", guide)
                     self.assertIn("同角度渲染", games[0].body)
                     self.assertIn("相同零件共享网格", games[0].body)

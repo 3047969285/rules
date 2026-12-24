@@ -1,4 +1,4 @@
-"""交付前核对不可变版本。结束时仅复核本轮已成功写入且位于工作目录内的源码。"""
+"""交付前核对不可变版本。结束时只核对本轮明确写入的项目源码，目录别名按实际目标限定范围。"""
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -31,23 +31,48 @@ def command(args):
     return inspect(args.staged, "--cached")
 
 
+def edited_source(workspace, root, value):
+    """只跟随已成功编辑的项目目录，不扫描外盘，不跟随文件链接或跨越第二个项目。"""
+    if not isinstance(value, str) or "\0" in value:
+        return None
+    path = workspace/value
+    if ".." in path.parts or path.suffix not in quality.SUPPORTED:
+        return None
+    if workspace in path.parents:
+        path = root/path.relative_to(workspace)
+    elif root not in path.parents:
+        return None
+    if path.is_symlink() or not path.is_file():
+        return None
+    real = path.resolve(strict=True)
+    if root not in real.parents:
+        # 只能指向本次路径中第一个目录链接的子树，禁止回到上级目录或旁路到其他树。
+        anchor = root
+        for component in path.relative_to(root).parts[:-1]:
+            anchor = anchor/component
+            if anchor.is_symlink():
+                break
+        else:
+            return None
+        target = anchor.resolve(strict=True)
+        if target in root.parents or target not in real.parents or not target.is_dir():
+            return None
+    if not in_scope(str(real), "quality_scope") or (real.suffix == ".java" and not in_scope(str(real))):
+        return None
+    return real
+
+
 def notice(paths, cwd, *, violations=None):
     """本地提示不替代命令验收或覆盖已有拦截。缺少有效工作目录时不猜测范围。"""
     if not paths or not isinstance(cwd, str) or not Path(cwd).is_absolute():
         return ""
     try:
-        root = Path(cwd).resolve(strict=True)
+        workspace = Path(cwd)
+        root = workspace.resolve(strict=True)
         selected = {}
         for value in paths:
-            if not isinstance(value, str) or "\0" in value:
-                continue
-            path = root/value
-            if path.suffix not in quality.SUPPORTED or path.is_symlink() or not path.is_file():
-                continue
-            real = path.resolve()
-            if root not in real.parents or not in_scope(str(real), "quality_scope"):
-                continue
-            if real.suffix != ".java" or in_scope(str(real)):
+            real = edited_source(workspace, root, value)
+            if real is not None:
                 selected[real] = None
         if not selected:
             return ""

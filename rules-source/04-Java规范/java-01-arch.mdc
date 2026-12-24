@@ -34,14 +34,6 @@ Controller → Service → ServiceImpl → Mapper → XML
 
 同一业务域内契约一致的流程复用已有服务。禁止把专属流程、硬编码区域或状态规则直接复用于其他业务域。算法确需替换时参考 00-architect-stance.mdc，优先组合已有组件或方法引用，遵守本分册的分层和类型限制。
 
-**必须复用的能力**：
-
-| 能力 | 位置 |
-|---|---|
-| DTO/实体互转 | BeanConvert 或等价工具 |
-| 业务断言与失败 | BizAssert/BizException/BusinessException |
-| 统一响应 | ApiResult/BaseResponse/ResultUtils |
-| 参数校验 | Jakarta Validation + ValidGroups |
-| 密码哈希 | HashUtil 或等价工具 |
+优先复用项目已有的数据转换、业务断言、统一响应、校验和凭证处理能力。依据实际契约和安全要求判断兼容性，不能凭示例类名假定项目已有实现。凭证处理沿用经过验证的安全库。
 
 确有多个调用点需要相同能力且现有实现不合适时，在项目约定的最近公共模块新建职责明确的公共类，迁移本次涉及的重复实现并覆盖边界测试。通用文件不得依赖上层业务、引入循环依赖或扩大数据权限。单处业务留在所属模块，跨模块契约变更按 java-12-pipeline 判级。

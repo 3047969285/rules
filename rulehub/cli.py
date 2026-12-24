@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from . import targets as T, preflight, privacy, quality, release, __version__
+from . import targets as T, preflight, privacy, quality, release, review_run, __version__
 from . import audit, files as managed, enforcers, experiment, export, history, launchd, package, status, task
 from .config import config, read_violations, reviewers, trial_rules
 from .importer import ImportFailed, RuleDraft, plan_import
@@ -250,7 +250,9 @@ def review_task(args, current):
         print(f"复核员没有给出有效结果，{rec.get('error') or '无输出'}。请改用本地独立复核或核查评审配置。")
     if args.advance and rec["verdict"] == "pass":
         print(f"已推进到 {args.stage}")
-    return 0 if rec["verdict"] == "pass" or (rec["verdict"] == "skipped" and not args.advance) else 1
+    if rec["verdict"] == "skipped":
+        print("未执行复核，阶段保持不变。请独立复核后记录本地结论及依据。")
+    return 0 if rec["verdict"] == "pass" else 1
 
 
 def cmd_task(args):
@@ -372,6 +374,13 @@ def cmd_enforcement(args):
 
 
 def cmd_experiment(args):
+    if args.action == "compare":
+        if not args.rule:
+            raise experiment.ExperimentError("需要本地配对评测 JSON 路径")
+        with open(args.rule, encoding="utf-8") as f:
+            ok, report = experiment.comparison_report(review_run.parse_evidence(f.read()))
+        print(report)
+        return 0 if ok else 1
     if args.action == "report":
         trials = trial_rules()
         stats = experiment.report(read_violations(args.days), trials)
@@ -483,7 +492,7 @@ def register_workflows(sub):
     en.add_argument("--strict", action="store_true")
     en.set_defaults(fn=cmd_enforcement)
     ex = sub.add_parser("experiment")
-    ex.add_argument("action", choices=["start", "stop", "report"])
+    ex.add_argument("action", choices=["start", "stop", "report", "compare"])
     ex.add_argument("rule", nargs="?")
     ex.add_argument("--days", type=int, default=30)
     ex.set_defaults(fn=cmd_experiment)

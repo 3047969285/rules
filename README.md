@@ -2,7 +2,7 @@
 
 一份规则源生成 Codex、Claude Code 和 Cursor 的规则文件。主目录提供同步、检查、离线打包、Java 流程和本地复核工具。macOS 版 Codex 可以另用 `codex-profile/` 启用 V4 分层入口。
 
-常驻分册保存通用要求，专业分册只写差异。普通请求无需填提示词模板。改规则先查[索引](rules-source/00-总纲与清单/00-rule-index.mdc)，只在负责这项行为的分册改原文。同步、打包和审计共用客户端生成逻辑。
+常驻分册保存通用要求，专业分册只写差异。模型结合当前对话选用分册，入口钩子核对同步状态、完整性和会话版本。普通请求无需填提示词模板。改规则先查[索引](rules-source/00-总纲与清单/00-rule-index.mdc)，只在负责这项行为的分册改原文。同步、打包和审计共用客户端生成逻辑。
 
 ## 写出容易维护的代码
 
@@ -55,8 +55,8 @@ CODEX_HOME="$sandbox/.codex" ./codex-profile/验收Codex规则.command
 ## 使用与升级
 
 - 先阅读 [需求说明](docs/PRD.md) 和 [命令与格式](docs/API.md)。配置个人规则源后运行 `rulehub sync --dry-run`，核对范围再执行 `rulehub sync` 和 `rulehub check`。Claude Code 可先用 `claude plugin marketplace add <本目录>` 注册，再执行 `claude plugin install rule-hub@rule-hub`。
-- 会话同步、提示路由、Java 检查、密钥检查、阶段检查、编译与源码质量检查由客户端按事件触发。验证客户端启用、信任和匹配情况后再判断实际覆盖范围。默认本地复核，外部复核需要单次明确授权。
-- V4 只接管已核验的受管区和路由，保留用户自己的前后文。同步同版规则后运行 `codex-profile/启用Codex分层规则.command`，在 Codex 设置中核对本地 V4 路由，只保留一个提示路由，复查其他检查项。新开会话后运行 `codex-profile/检查Codex规则.command`。运行 `codex-profile/恢复原始规则.command` 可切回完整入口。分册发生变化时先复核规则和摘要。
+- 会话同步、入口异常提示、Java 检查、密钥检查、阶段检查、编译与源码质量检查由客户端按事件触发。验证客户端启用、信任和匹配情况后再判断实际覆盖范围。默认本地复核，外部复核需要单次明确授权。
+- V4 只接管已核验的受管区和路由，保留用户自己的前后文。同步同版规则后运行 `codex-profile/启用Codex分层规则.command`，Hook 定义变更后在 Codex 的 Hooks 中审查 Local Codex routing v4。插件另查同步状态。旧会话使用新版 Hook 后，下次提交时会按版本提示补读。运行 `codex-profile/检查Codex规则.command` 可分别核对文件与提示记录。运行 `codex-profile/恢复原始规则.command` 可切回完整入口。分册发生变化时先复核规则和摘要。
 - `rulehub package <输出目录>` 生成 Mac、Windows 两个平台各三套规则包。输出目录须在规则源之外，支持 `--check` 和 `--dry-run`。Windows 个人仓库另有 PowerShell 同步入口。
 - 个人非工作项目通过规定验证和保密检查后，按用户授权只推送本次变更，核对远端后再清理已确认被替代的旧件。工作项目不自动推送。此约定用于任务交付，不会遍历或发布其他仓库。
 

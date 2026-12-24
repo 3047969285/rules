@@ -5,7 +5,7 @@ alwaysApply: false
 
 # 规则索引
 
-常驻条款随入口生效。清单登记不代表 Hook 已启用或执行。
+以会话实际读取的版本为准。收到版本变化提示时，只补读最新入口和相关分册，保留有效要求。分开核对文件、Hook 调用与模型实际行为。
 
 ## 来源与入口
 
@@ -15,10 +15,12 @@ alwaysApply: false
 
 ## 按任务定位
 
+下表说明各分册负责的判断。结合目标和实际变更选择，未列出的措辞同样适用。具体项目约定留在对应作用域。
+
 | 场景 | 读取位置 |
 |---|---|
 | 新增、合并、修改或停用长期规则 | rule-maintenance、rule-manifest.json、enforcers.json。冲突和完整审计再读 00-force-all-rules |
-| 专项排查 | 开发软件自动优化、参数联动与复用查 agent-exec-minimal，复杂交付或证据争议查 quality-gate-advisor，Windows 脚本与计划任务查 windows-automation |
+| 专项排查 | 开发软件自动优化、参数联动与复用查 agent-exec-minimal，编程、交付与证据查 quality-gate-advisor，Windows 脚本与计划任务查 windows-automation |
 | 架构取舍、复用边界或设计模式 | 00-architect-stance。简单实现和调参无需选模式 |
 | 技术说明、调用链、接口设计 | solution-explanation-detail。文档、来源和证据审计查 reasoning-integrity |
 | 前端界面设计、还原、改版与评审 | frontend-ui。设计流程与场景示例查 frontend-design |

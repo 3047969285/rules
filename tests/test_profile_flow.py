@@ -54,7 +54,7 @@ class ProfileFlow(unittest.TestCase):
     def test_frontend_review_is_discoverable_and_optional(self):
         entry = self.deploy()
         self.assertEqual(entry.count("rs-frontend-ui"), 1)
-        self.assertIn("纯文案或仅改后端不触发", entry)
+        self.assertIn("frontend-design", entry)
         skill = self.entry.parent / "skills/rs-frontend-ui/SKILL.md"
         self.assertIn("frontend-design", skill.read_text())
         self.assertNotIn("# 前端界面设计与验收", entry)
@@ -67,13 +67,36 @@ class ProfileFlow(unittest.TestCase):
         entry = self.deploy()
         routes = [line for line in entry.splitlines() if "rs-game-design" in line]
         self.assertEqual(len(routes), 1)
-        self.assertIn("继续", routes[0])
+        self.assertIn("game-reference-modeling", routes[0])
         skill = self.entry.parent / "skills/rs-game-design/SKILL.md"
         self.assertTrue(skill.is_file())
         skill.unlink()
         rc, output, error = run(*self.args, "check")
         self.assertNotEqual(rc, 0)
         self.assertIn("rs-game-design", output + error)
+
+    def test_only_a_skill_body_changes_and_the_session_can_refresh(self):
+        def submit():
+            event = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id":"old", "prompt": "继续"})
+            driver, = self.entry.parent.glob("local-codex-router-*.py")
+            return subprocess.run([sys.executable, "-I", "-B", str(driver)], input=event,
+                text=True, env=dict(os.environ, CODEX_HOME=str(self.entry.parent)),
+                capture_output=True, check=True, timeout=5).stdout
+        first = self.deploy()
+        base = self.entry.with_name("AGENTS.md").read_bytes()
+        hook = self.entry.with_name("hooks.json").read_bytes()
+        notice = submit()
+        self.assertIn(first.split()[2][:20], notice)
+        self.assertEqual(submit(), "")
+        src = next(self.src.rglob("game-design.mdc"))
+        src.write_text(src.read_text()+"\nSKILL_ONLY_TEST_CHANGE\n")
+        latest = self.deploy()
+        self.assertEqual(base, self.entry.with_name("AGENTS.md").read_bytes())
+        self.assertEqual(hook, self.entry.with_name("hooks.json").read_bytes())
+        self.assertNotIn("SKILL_ONLY_TEST_CHANGE", latest)
+        self.assertNotEqual(first, latest)
+        self.assertIn(latest.split()[2][:20], submit())
+        self.assertEqual(submit(), "")
 
     def test_followups_keep_the_common_rule_without_domain_hints(self):
         entry = self.deploy()
@@ -86,12 +109,7 @@ class ProfileFlow(unittest.TestCase):
             result = subprocess.run([sys.executable, "-B", str(self.driver/"codex_router.py")],
                                     input=event, text=True, env=dict(os.environ, CODEX_HOME=str(self.entry.parent)),
                                     capture_output=True, check=True, timeout=5)
-            if turn == "你连格式也换了":
-                note = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
-                self.assertIn("纠错和追加", note)
-                self.assertNotIn("rs-", note)
-            else:
-                self.assertEqual(result.stdout, "", turn)
+            self.assertEqual(result.stdout, "", turn)
         self.assertEqual(entry, self.entry.read_text())
 
     def test_tuning_scope_and_reuse_reach_the_compact_entry(self):
@@ -100,6 +118,23 @@ class ProfileFlow(unittest.TestCase):
         self.assertIn("定向测试", body)
         self.assertIn("其余改动跑已有全套", body)
         self.assertNotIn("非 Java 改动跑已有全套测试", body)
+
+    def test_principles_are_present_once_in_each_global_entry(self):
+        body = self.deploy()
+        core = next(r.body for r in model.load_rules(self.src)[0] if r.id == "00-core-digest")
+        clause = core.split("## 判断原则", 1)[-1].split("## 工作约定", 1)[0].strip()
+        labels = ("目的优先", "主要矛盾", "独立思考", "因果分析", "动态决策", "适度原则",
+                  "反向验证", "实践检验", "永远不能让衡量目标的指标取代目标本身。")
+        for term in labels:
+            self.assertEqual(clause.count(term), 1, term)
+        claude = "\n".join(p.read_text() for p in (self.home/".claude/rules").glob("rs-*.md"))
+        cursor = (self.home/".cursor/rulehub/user-rules-paste.txt").read_text()
+        for entry in (body, claude, cursor):
+            self.assertEqual(entry.count(clause), 1)
+            self.assertEqual(entry.count("主动审查"), 1)
+            self.assertEqual(entry.count("立即清理"), 1)
+            for term in ("独立构思", "明确要求的一致性", "关键差异", "事后编造", "撤销失效假设"):
+                self.assertEqual(entry.count(term), 1, term)
 
     def test_every_always_rule_reaches_the_active_entry_once(self):
         body = self.deploy()
@@ -125,7 +160,7 @@ class ProfileFlow(unittest.TestCase):
     def test_architecture_choices_are_available_on_demand_across_languages(self):
         body = self.deploy()
         self.assertIn("优先组合", body)
-        self.assertNotIn("模板方法", body)
+        self.assertNotIn("稳定步骤", body)
         project = self.home/"sample"
         project.mkdir()
         rc, out, err = run(*self.args, "--target", "cursor", "--project", str(project), "sync")
@@ -136,7 +171,7 @@ class ProfileFlow(unittest.TestCase):
             text = path.read_text()
             self.assertIn("设计模式", text.split("---")[1])
             self.assertNotIn("*.java", text.split("---")[1])
-            self.assertIn("模板方法", text)
+            self.assertIn("稳定步骤", text)
         self.assertFalse((self.home/".claude/rules/rs-00-architect-stance.md").exists())
 
     def test_independent_java_extensions_are_discoverable(self):

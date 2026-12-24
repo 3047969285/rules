@@ -367,11 +367,14 @@ class HookRunner:
 
 class HookConfigTests(HookRunner, unittest.TestCase):
     def test_router_on_and_off(self):
-        self.assertIn("规则体系路由", self.call("rule_router.py", {"prompt": "写 Java mapper"}))
         with tempfile.TemporaryDirectory() as d:
             cfg = os.path.join(d, "c.json")
+            state = os.path.join(d, "state.json")
+            env = {"RULEHUB_STATE": state}
+            write(state, json.dumps({"ok": False}))
+            self.assertIn("同步失败", self.call("rule_router.py", {}, None, env))
             write(cfg, json.dumps({"hooks": {"rule_router": False}}))
-            self.assertEqual(self.call("rule_router.py", {"prompt": "写 Java mapper"}, cfg), "")
+            self.assertEqual(self.call("rule_router.py", {}, cfg, env), "")
 
     def test_guard_and_gate_can_be_disabled(self):
         with tempfile.TemporaryDirectory() as d:
@@ -393,7 +396,8 @@ class HookConfigTests(HookRunner, unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             cfg = os.path.join(d, "c.json")
             write(cfg, "{坏的")
-            self.assertIn("规则体系路由", self.call("rule_router.py", {"prompt": "x"}, cfg))
+            env = {"RULEHUB_STATE": cfg}
+            self.assertIn("无法核实", self.call("rule_router.py", {"prompt": "x"}, cfg, env))
 
 
 class RobustnessTests(Base):
@@ -417,45 +421,6 @@ class RobustnessTests(Base):
         self.assertIn("systemMessage", out)
         self.assertEqual(self.sync("--quiet")[0], 0)
         self.assertEqual(run("--source", self.src, "--home", self.home, "sync", "--quiet", "--hook")[1], "")
-
-
-class RouterAndGateTests(HookRunner, unittest.TestCase):
-    def route(self, prompt):
-        return self.call("rule_router.py", {"prompt": prompt})
-
-    def test_router_precision(self):
-        for harmless in ("后端服务器重启了吗", "JavaScript 怎么写循环", "我想看看 javadoc 是什么", "把这个 docx 文件删掉"):
-            self.assertNotIn("命中按任务技能", self.route(harmless), harmless)
-        for hit in ("帮我写个 Java 接口", "改一下 UserMapper.xml 里的 mapper", "处理示例甲的 xlsx 模板"):
-            self.assertIn("命中按任务技能", self.route(hit), hit)
-
-    def test_read_only_java_is_not_a_change(self):
-        for prompt in ("你看看这个 Java 接口的修改有没有影响", "不改 Java，只要分析", "帮我看看 Java 这次修改", "不要修改 Java 接口"):
-            self.assertNotIn("rule-hub:backend-flow", self.route(prompt))
-        self.assertIn("rule-hub:backend-flow", self.route("先看看再修改 Java 接口"))
-        self.assertIn("rule-hub:backend-flow", self.route("修复 Java 接口，不要改数据库"))
-        self.assertIn("rs-00-rule-index", self.route("你看看我的规则体系"))
-        for turn in ("你再从架构和细节上全面排查一下我的规则体系", "把这个做成通用规则，不能光针对游戏"):
-            self.assertEqual(self.route(turn).count("rs-rule-maintenance"), 1)
-        self.assertNotIn("rs-rule-maintenance", self.route("优化订单规则体系"))
-
-    def test_prompt_scaffold_leaves_the_role_to_the_model(self):
-        def ask(prompt):
-            out = self.call("rule_router.py", {"prompt": prompt})
-            return json.loads(out)["hookSpecificOutput"]["additionalContext"]
-        for prompt in ("帮我写个 Java 接口", "设计一个 Dify 工作流", "你好"):
-            msg = ask(prompt)
-            for marker in ("#role:", "#task:", "#约束:", "提示词整理", "走完整流程"):
-                self.assertNotIn(marker, msg)
-            msg = ask("请帮我整理成提示词，" + prompt)
-            for expect in ("#role: （你判断：随任务变化", "#task:", "#约束:", "身份随任务自己判断，不固定"):
-                self.assertIn(expect, msg)
-            for gone in ("Java 后端资深专家", "Dify 与模型应用开发专家", "#rule", "#输入", "#输出", "#上下文"):
-                self.assertNotIn(gone, msg)
-        self.assertIn("先用 Skill 工具加载 rule-hub:backend-flow", ask("帮我写个 Java 接口"))
-        self.assertNotIn("#task:", ask("解释提示词的作用"))
-        self.assertIn("rs-00-architect-stance", ask("比较不同设计模式的复用边界"))
-        self.assertIn("rs-game-design", ask("继续做游戏，手感还不够好"))
 
 
 class StopGateTests(HookRunner, unittest.TestCase):
@@ -897,20 +862,52 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         env = self.stub(reply)
         got = self.gate(turn, env=env)
         self.assertEqual(set(got), {"systemMessage"})
+        self.assertIn("复核未通过", got["systemMessage"])
+        valid = {"status": "fail", "violations": [{"rule": "code-first-facts", "evidence": "结论与证据冲突"}]}
+        self.assertIn("复核未通过", self.gate(turn, env=self.stub(json.dumps(valid)))["systemMessage"])
         self.assertIn("[code-first-facts] 没有读文件就下了结论", got["systemMessage"])
         for term in ("裁决", "不存在的规则", "verdict"):
             self.assertNotIn(term, got["systemMessage"])
         self.assertIsNone(self.gate(turn, env=env, active=True))
         self.assertIsNone(self.gate(turn, env=env, config={"hooks": {"evidence_gate": False}}))
-        self.assertIsNone(self.gate([U("看看"), SAY("已验证通过")], env=env))
+        self.assertIn("未执行", self.gate([U("看看"), SAY("已验证通过")], env=env)["systemMessage"])
 
-    def test_reviewer_clean_broken_or_disabled_never_blocks(self):
-        turn = [U("看看"), USE("1", "Bash", command="ls"), RES("1"), SAY("两个文件")]
-        for reply in ('{"violations":[]}', "胡言乱语", '{"violations":[{"rule":"code-first-facts","evidence":""}]}'):
-            self.assertIsNone(self.gate(turn, env=self.stub(reply)), reply)
-        bad = '{"violations":[{"rule":"code-first-facts","evidence":"x"}]}'
-        self.assertIsNone(self.gate(turn, config={"hooks": {"rule_review": False}}, env=self.stub(bad)))
+    def test_review_outcome_is_explicit_and_advisory(self):
+        turn = [U("检查"), USE("1", "Bash", command="ls"), RES("1"), SAY("已查看")]
+        for reply in ('{"violations":[]}', '{"status":"pass","violations":[]}'):
+            self.assertIn("复核通过", self.gate(turn, env=self.stub(reply))["systemMessage"])
+        for reply in ("", "不可解析", "{}", '{"error":"busy","violations":[]}',  '{"violations":false}', '{"violations":[null]}',
+                      '{"status":"fail","violations":[]}', '{"status":"unknown","violations":[]}',
+                      '{"violations":[{"rule":"code-first-facts","evidence":" "}]}',
+                      '{"violations":[{"rule":"other","evidence":"secret"}]}'):
+            with self.subTest(reply=reply):
+                result = self.gate(turn, env=self.stub(reply))
+                self.assertEqual(set(result), {"systemMessage"})
+                self.assertIn("证据不足", result["systemMessage"])
+                self.assertNotIn("secret", result["systemMessage"])
+        result = self.gate(turn, env={"RULEHUB_REVIEW_TURN": "test-turn", "RULEHUB_REVIEWER_CMD": "/usr/bin/false"})
+        self.assertIn("证据不足", result["systemMessage"])
+        self.assertIn("退出码", result["systemMessage"])
         self.assertIsNone(self.gate(turn))
+
+    def test_conflicting_review_fields_are_never_accepted(self):
+        turn = [U("核对"), USE("1", "Bash", command="ls"), RES("1"), SAY("已看")]
+        for raw in ('{"status":"fail","status":"pass","violations":[]}',
+                    '{"violations":[{"rule":"code-first-facts","evidence":"x"}],"violations":[]}',
+                    '{"status":"pass","violations":[{"rule":"code-first-facts","evidence":"x"}]}',
+                    '{"status":"fail","violations":[]}', '{"status":"pass","violations":[null]}'):
+            reply = self.gate(turn, env=self.stub(raw))["systemMessage"]
+            self.assertIn("证据不足", reply, raw)
+            self.assertNotIn("复核通过", reply)
+
+    def test_explicitly_skipped_review_is_not_a_clean_review(self):
+        record = os.path.join(self.tmp.name, "seen.txt")
+        env = self.stub('{"violations":[]}', record)
+        turn = [U("检查"), USE("1", "Bash", command="ls"), RES("1"), SAY("已查看")]
+        got = self.gate(turn, config={"hooks": {"rule_review": False}}, env=env)
+        self.assertIn("未执行", got["systemMessage"])
+        self.assertIn("未执行", self.gate(turn[:-1], env=env)["systemMessage"])
+        self.assertFalse(os.path.exists(record))
 
     def test_automatic_external_review_needs_exact_turn_authorization(self):
         record = os.path.join(self.tmp.name, "seen.txt")
@@ -955,7 +952,7 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
             self.assertIn("含测试命令: " + name, report)
         mixed = [U("测试"), USE("x", "Bash", command="flutter test && echo done"),
                  RES("x", "00:00 +2: All tests passed!"), SAY("全套测试通过")]
-        self.assertIsNone(self.gate(mixed, env=self.stub('{"violations":[]}', record)))
+        self.assertIn("复核通过", self.gate(mixed, env=self.stub('{"violations":[]}', record))["systemMessage"])
         self.assertIn("不作本版成功依据", T.read(record))
 
     def test_reviewer_sees_facts_from_the_middle_of_a_moderate_output(self):
@@ -964,6 +961,29 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         self.gate([U("查仓库"), USE("1", "Bash", command="git check"), RES("1", out), SAY("示例甲是 git 仓库")],
                   env=self.stub('{"violations":[]}', record))
         self.assertIn("/proj/示例甲 -> 是 git 仓库", T.read(record))
+
+    def test_partial_review_protects_goal_and_final_without_granting_pass(self):
+        record = os.path.join(self.tmp.name, "bounded.txt")
+        turn = [U("目标开头" + "甲" * 1700 + "目标结尾")]
+        for i in range(19):
+            turn.extend([USE(str(i), "Bash", command="ls"), RES(str(i), "乙" * 1800)])
+        turn.append(SAY("结论开头" + "丙" * 2700 + "结论结尾"))
+        reply = self.gate(turn, env=self.stub('{"status":"pass","violations":[]}', record))
+        self.assertIn("证据不足", reply["systemMessage"])
+        packet = T.read(record).split("=== 待复核内容 ===\n")[-1]
+        self.assertLessEqual(len(packet), 12000)
+        for phrase in ("目标开头", "目标结尾", "结论开头", "结论结尾", "省略"):
+            self.assertIn(phrase, packet)
+        raw = '{"status":"fail","violations":[{"rule":"code-first-facts","evidence":"依据冲突"}]}'
+        self.assertIn("复核未通过", self.gate(turn, env=self.stub(raw))["systemMessage"])
+
+    def test_missing_operations_or_clipped_text_are_not_complete_review(self):
+        for count, output in ((16, "短"), (1, "长" * 2000), (10, "数据" * 740)):
+            calls = [U("核对结果")]
+            for n in range(count):
+                calls.extend([USE(str(n), "Bash", command="ls"), RES(str(n), output)])
+            result = self.gate(calls + [SAY("已完成")], env=self.stub('{"violations":[]}'))
+            self.assertIn("证据不足", result["systemMessage"])
 
     def test_very_long_output_keeps_head_and_tail_and_says_so(self):
         record = os.path.join(self.tmp.name, "seen4.txt")

@@ -60,21 +60,30 @@ def diagnose(home, raw):
     config = home/'config.toml'
     try:
         text = config.read_text()
-        old,_ = record(text,PLUGIN)
-        # Codex 以解析软链接后的实际目录登记状态，旧别名记录不足以证明已信任。
-        enabled,saved = record(text,str(home.resolve()/'hooks.json')+SUFFIX)
-        plugin = {None:'未确认',False:'已关闭',True:'未关闭，检查是否重复加载'}[old]
-        if enabled is False:
-            status = '已关闭'
-        elif enabled is None or not saved:
-            status = '未找到可核对的信任记录'
-        elif fingerprint(raw) != saved:
-            status = '当前版本与信任记录不匹配，请在 Codex 设置 → Hooks 审查并信任新版'
-        else:
-            status = '信任指纹匹配，实际会话调用尚未验证'
+        enabled, _ = record(text, PLUGIN)
+        plugin = {None: '未确认', False: '已关闭', True: '配置已启用'}[enabled]
+        physical = record(text, str(home.resolve()/'hooks.json') + SUFFIX)
+        logical = record(text, str(home/'hooks.json') + SUFFIX)
+        # 客户端默认目录和显式 CODEX_HOME 可能使用不同的配置键。只陈述各自的记录。
+        rows = [("实际路径", physical)]
+        if home != home.resolve():
+            rows.append(("目录别名", logical))
+        current = fingerprint(raw) if any(on and saved for _, (on, saved) in rows) else None
+        states = []
+        for label, (on, saved) in rows:
+            if on is False:
+                status = "已关闭"
+            elif on is None or not saved:
+                status = "未找到可核对的记录"
+            elif saved == current:
+                status = "信任指纹匹配"
+            else:
+                status = "信任指纹不匹配"
+            states.append(label + status)
         if config.read_text()!=text or (home/'hooks.json').read_bytes()!=raw:
             return '检查期间配置变化，请重试'
-        return '旧插件提示路由' + plugin + '\n本机提示路由' + status
+        return ("插件同步状态检查" + plugin + "\n本机入口完整性检查 " + "，".join(states)
+                + "。实际会话调用尚未验证")
     except (OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError):
         return '无法验证信任状态，请查看 Codex 设置 → Hooks'
 

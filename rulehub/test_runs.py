@@ -70,7 +70,7 @@ def execute(tpath, kind, cmd, cwd, original):
     files.commit({task: original, **{p: files.read(p) for p in updates}}, updates)
     current = source_digest(cwd)
     valid = run and run.scope != "blocked" and run.project == os.path.realpath(cwd)
-    state = json.loads(original)
+    state = review_run.parse_evidence(original)
     brief = state.get("brief") and state.get("level") == "小"
     if kind == "green" and (not valid or (not brief and run.scope != "full")):
         if brief:
@@ -109,13 +109,13 @@ def execute(tpath, kind, cmd, cwd, original):
 
 def run_record(tpath, kind):
     try:
-        data = json.loads(files.read(Path(tpath)/(kind + ".json")) or b"{}")
+        data = review_run.parse_evidence(files.read(Path(tpath)/(kind + ".json")) or b"{}")
         if not isinstance(data, dict) or data.get("pending") or type(data.get("exit")) is not int:
             return None
         if type(data.get("time")) not in (int, float):
             return None
         if kind == "green":
-            state = json.loads(files.read(Path(tpath)/"state.json") or b"{}")
+            state = review_run.parse_evidence(files.read(Path(tpath)/"state.json") or b"{}")
             counts = data.get("totals") or {}
             if not isinstance(counts, dict) or any(type(counts.get(k)) is not int for k in ("total", "passed", "failed", "skipped")):
                 return None

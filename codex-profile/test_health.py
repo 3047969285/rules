@@ -45,10 +45,10 @@ class Health(unittest.TestCase):
     def test_match_is_not_execution(self):
         with patch('health.fingerprint',return_value=self.saved):
             result = self.report()
-        self.assertIn('旧插件提示路由已关闭',result)
+        self.assertIn('插件同步状态检查已关闭',result)
         self.assertIn('实际会话调用尚未验证',result)
 
-    def test_physical_codex_home_takes_precedence_over_alias(self):
+    def test_physical_and_alias_records_are_checked_separately(self):
         alias = self.home / "alias"
         alias.symlink_to(self.home, target_is_directory=True)
         other = str(alias / "hooks.json") + health.SUFFIX
@@ -59,6 +59,22 @@ class Health(unittest.TestCase):
         with patch("health.fingerprint", return_value=self.saved):
             self.assertIn("未找到", health.diagnose(alias, self.files[self.hooks]))
 
+    def test_alias_match_does_not_certify_a_stale_real_path(self):
+        alias = self.home / "logical"
+        alias.symlink_to(self.home, target_is_directory=True)
+        key = str(alias/"hooks.json") + health.SUFFIX
+        stale = self.record.replace(self.saved, "sha256:" + "b"*64)
+        self.config.write_text(stale+'[hooks.state."'+key+'"]\ntrusted_hash = "'+self.saved+'"\n')
+        with patch("health.fingerprint", return_value=self.saved):
+            result = health.diagnose(alias, self.files[self.hooks])
+        self.assertIn("实际路径", result)
+        self.assertIn("别名", result)
+        self.assertIn("入口完整性", result)
+        self.assertIn("不匹配", result)
+        self.assertIn("实际路径信任指纹不匹配", result)
+        self.assertIn("目录别名信任指纹匹配", result)
+        self.assertIn("实际会话调用尚未验证", result)
+
     def test_stale_hash(self):
         with patch('health.fingerprint',return_value='sha256:'+'b'*64):
             self.assertIn('不匹配',self.report())
@@ -66,12 +82,15 @@ class Health(unittest.TestCase):
     def test_previous_plugin_not_disabled(self):
         self.config.write_text(self.record.replace('enabled = false','enabled = true'))
         with patch('health.fingerprint',return_value=self.saved):
-            self.assertIn('重复加载',self.report())
+            result = self.report()
+            self.assertIn('插件同步状态检查配置已启用',result)
+            self.assertIn('入口完整性检查',result)
+            self.assertNotIn('重复加载',result)
 
     def test_disabled_overrides_saved_trust(self):
         self.config.write_text(self.record+'enabled = false\n')
         with patch('health.fingerprint') as probe:
-            self.assertIn('本机提示路由已关闭',self.report())
+            self.assertIn('实际路径已关闭',self.report())
             probe.assert_not_called()
 
     def test_duplicate_or_unrelated_setting(self):
