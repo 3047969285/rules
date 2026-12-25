@@ -50,6 +50,91 @@ class ProfileFixture(unittest.TestCase):
         return payload["additionalContext"]
 
 
+class NativeReceipt(ProfileFixture):
+    def setUp(self):
+        super().setUp()
+        self.call("deploy")
+        self.sid="019da102-8447-7ad8-98ae-e18332e06817"
+        self.path=self.home/"sessions/2026/01/02"/f"rollout-2026-01-02T10-03-00-{self.sid}.jsonl"
+        self.path.parent.mkdir(parents=True)
+        self.meta=dict(session_id=self.sid,transcript_path=str(self.path))
+        self.cache=self.home/codex_router.STATE
+        self.body=self.dest.read_text().strip()
+
+    def native(self,body=None,role="user"):
+        text="# AGENTS.md instructions\n\n<INSTRUCTIONS>\n"+(body or self.body)+"\n</INSTRUCTIONS>"
+        return json.dumps(dict(type="response_item",payload=dict(type="message",role=role,
+            content=[dict(type="input_text",text=text)])),ensure_ascii=False)+"\n"
+
+    def test_client_load_then_submit_keeps_one_copy(self):
+        self.path.write_text(self.native()+json.dumps(dict(type="turn_context"))+"\n")
+        self.assertEqual(self.submit("next",**self.meta),"")
+        self.env["CODEX_SESSION_ID"]=self.sid
+        report=self.call("status")
+        self.assertIn("当前会话已核对原生入口",report)
+        self.assertNotIn("当前会话有本版正文发送记录",report)
+        self.assertNotIn(self.sid,self.cache.read_text())
+        self.path.unlink()
+        self.assertEqual(self.submit("next",**self.meta),"")
+        self.base.write_bytes(self.base.read_bytes()+b"\nchanged")
+        self.call("deploy")
+        self.assertIn("## 判断原则",self.submit("upgrade",**self.meta))
+        self.assertEqual(self.submit("again",**self.meta),"")
+
+    def test_native_resume_and_reset(self):
+        self.path.write_text(self.native())
+        self.assertEqual("",self.submit("","SessionStart",source="resume",**self.meta))
+        for src in ("compact","fork"):
+            self.assertIn("## 判断原则",self.submit("","SessionStart",source=src,**self.meta))
+            self.assertEqual("",self.submit("next",**self.meta))
+
+    def test_incomplete_foreign_or_stale_record_cannot_hide_rules(self):
+        old=self.native(self.body.replace("## 判断原则","stale"))
+        for raw in (old,self.native(role="assistant"),self.native()+old,
+                    self.native()+'{"type":"compacted","payload":{}}\n',
+                    self.native()+'{"type":"response_item"',
+                    self.native()+json.dumps(dict(type="event_msg",payload={"type":"thread_rolled_back"}))+"\n",
+                    self.native()+"x"*300000):
+            self.path.write_text(raw)
+            self.assertIn("## 判断原则",self.submit("continue",**self.meta))
+            self.cache.unlink()
+        self.path.write_text(self.native())
+        self.assertIn("## 判断原则",self.submit("x",session_id="another",transcript_path=str(self.path)))
+        outside=self.home/self.path.name
+        self.path.rename(outside)
+        self.path.symlink_to(outside)
+        self.assertIn("## 判断原则",self.submit("x",**self.meta))
+        self.assertEqual(outside.read_text(),self.native())
+
+    def test_realistic_envelope_and_fast_path_do_not_expose_private_content(self):
+        row = self.native().replace("instructions\\n\\n", "instructions for project\\n\\n")
+        row = row.replace("<INSTRUCTIONS>\\n", "<INSTRUCTIONS>\\nprivate header\\n\\n")
+        self.path.write_text(row)
+        self.assertEqual("", self.submit("private message", **self.meta))
+        stamp = codex_router.verified_version(self.home)
+        with patch("codex_router.recent_records", side_effect=AssertionError("redundant read")), \
+                patch("codex_router.emit") as output:
+            codex_router.refresh(self.home, self.sid, stamp, transcript=str(self.path))
+            output.assert_not_called()
+        for value in ("private", self.sid, str(self.path), "## 判断原则"):
+            self.assertNotIn(value, self.cache.read_text())
+
+    def test_compaction_invalidates_native_observation_on_resume(self):
+        self.path.write_text(self.native())
+        self.assertEqual("", self.submit("first", **self.meta))
+        self.path.write_text(self.native()+'{"type":"compacted","payload":{}}\n')
+        self.assertIn("## 判断原则", self.submit("", "SessionStart", source="resume", **self.meta))
+        self.assertEqual("", self.submit("again", **self.meta))
+
+    def test_invalid_cache_uses_native_evidence_without_overwriting(self):
+        self.cache.write_bytes(b"unrelated")
+        self.path.write_text(self.native())
+        self.assertEqual("",self.submit("continue",**self.meta))
+        self.path.unlink()
+        self.assertIn("## 判断原则",self.submit("continue",**self.meta))
+        self.assertEqual(b"unrelated",self.cache.read_bytes())
+
+
 class SessionRefresh(ProfileFixture):
     def test_existing_session_receives_actual_updated_rules_without_user_text(self):
         self.base.write_bytes(b"private-before\n"+self.base.read_bytes()+b"\nprivate-after")

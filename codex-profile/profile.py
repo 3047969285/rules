@@ -179,6 +179,8 @@ def current_notice(sent, version):
     if not session or not session.strip():
         return "缺少会话标识，无法核实当前会话"
     key = hashlib.sha256(session.encode()).hexdigest()[:32]
+    if sent.get(key) == "native:"+version:
+        return "当前会话已核对原生入口，无需重复发送"
     return "当前会话有本版正文发送记录" if sent.get(key) == version else "当前会话未见本版正文发送记录"
 
 
@@ -202,7 +204,8 @@ def show_status(old, result):
             sent = read_versions(HOME/STATE)
             print(current_notice(sent, version))
             print("用户规则版本", version, "已发出本版常驻正文的缓存会话数",
-                  sum(stamp == version for stamp in sent.values()), "（不代表模型已读取）")
+                  sum(stamp == version for stamp in sent.values()), "原生入口匹配",
+                  sum(stamp == "native:"+version for stamp in sent.values()), "（不代表模型已读取）")
         except (OSError, ValueError, RecursionError):
             print("会话版本记录不可用，保留原件。无法确认正文是否发出。")
     if router and (HOME/"config.toml").is_file():

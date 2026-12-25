@@ -1,4 +1,4 @@
-"""向当前 Codex 会话提供经校验的受管规则。缓存只用于去重，不读取对话。"""
+"""向当前 Codex 会话提供经校验的受管规则。仅核对本会话近期的入口，不存对话。"""
 import fcntl
 import hashlib
 import json
@@ -11,6 +11,7 @@ import tempfile
 
 STATE = ".rulehub-session-context.json"
 LIMIT = 256
+WINDOW = 256 * 1024
 MAX_CONTEXT = 8704
 START, END = b"<!-- rulehub:begin -->", b"<!-- rulehub:end -->"
 
@@ -76,10 +77,9 @@ def read_versions(path):
     sent = doc["rulehub-v2"]
     if (not isinstance(sent, dict) or len(sent) > LIMIT or
             any(not re.fullmatch("[a-f0-9]{32}", key) or not isinstance(value, str)
-                or not re.fullmatch("[a-f0-9]{20}", value) for key, value in sent.items())):
+                or not re.fullmatch("(?:native:)?[a-f0-9]{20}", value) for key, value in sent.items())):
         raise ValueError("会话版本记录异常")
     return sent
-
 
 
 def emit(message, event="UserPromptSubmit"):
@@ -102,8 +102,71 @@ def publish(home, version, event):
     return True
 
 
-def refresh(home, session, version, event="UserPromptSubmit"):
-    """缓存损坏或只读时仍发送正文。写入失败不重发，发送失败不登记。"""
+def recent_records(home, session, name):
+    """仅取当前会话末尾的完整记录。限定目录、文件身份和读取量。"""
+    if not isinstance(name, str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", session):
+        return ()
+    path = Path(name)
+    root = home.resolve()/"sessions"
+    if not path.is_absolute() or path.is_symlink() or root.is_symlink():
+        return ()
+    relative = path.resolve(strict=True).relative_to(root).as_posix()
+    pattern = r"\d{4}/\d{2}/\d{2}/rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-"
+    if not re.fullmatch(pattern + re.escape(session) + r"\.jsonl", relative):
+        return ()
+    initial = cache_identity(path)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+        return ()
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            return ()
+        start = max(0, info.st_size - WINDOW)
+        stream.seek(start)
+        raw = stream.read(WINDOW)
+        if not raw.endswith(b"\n") or cache_identity(path) != initial:
+            return ()
+    if start:
+        raw = raw.partition(b"\n")[2]
+    return reversed(raw.splitlines())
+
+
+def native_present(home, session, path, version):
+    """只比对原生指令封套内的完整入口。历史失效、内容不明时宁可补发。"""
+    try:
+        for row in recent_records(home, session, path):
+            if b'"compacted"' in row or b'"thread_rolled_back"' in row or b'"context_compacted"' in row:
+                return False
+            if b"codex-profile-v4 " not in row or b'"response_item"' not in row[:160]:
+                continue
+            record = json.loads(row)
+            payload = record.get("payload")
+            if record.get("type") != "response_item" or not isinstance(payload, dict):
+                continue
+            if payload.get("type") != "message" or payload.get("role") != "user":
+                return False
+            content = payload.get("content")
+            if not isinstance(content, list) or len(content) != 1 or content[0].get("type") != "input_text":
+                return False
+            text = content[0].get("text")
+            if not isinstance(text, str):
+                return False
+            header, sep, instructions = text.partition("\n<INSTRUCTIONS>\n")
+            if not sep or not re.fullmatch(r"# AGENTS\.md instructions(?: for [^\n]+)?\n?", header):
+                return False
+            if not instructions.endswith("\n</INSTRUCTIONS>"):
+                return False
+            entry = (home/"AGENTS.override.md").read_text().strip()
+            return (entry.startswith("<!-- codex-profile-v4 " + version)
+                    and ("\n"+entry+"\n") in ("\n"+instructions)
+                    and verified_version(home) == version)
+    except (ValueError, OSError, RuntimeError, AttributeError):
+        pass
+    return False
+
+
+def refresh(home, session, version, event="UserPromptSubmit", transcript=None):
+    """先复用同版记录，再核实原生入口。只登记确有依据的来源。"""
     if session is None:
         publish(home, version, event)
         return
@@ -117,16 +180,21 @@ def refresh(home, session, version, event="UserPromptSubmit"):
             initial = cache_identity(path)
             sent = read_versions(path)
         except (ValueError, OSError, RecursionError):
-            publish(home, version, event)
+            sent = None
+        if sent is not None and event == "UserPromptSubmit" and sent.get(key) in (version, "native:"+version):
             return
-        if event == "UserPromptSubmit" and sent.get(key) == version:
+        if native_present(home, session, transcript, version):
+            receipt = "native:"+version
+        elif publish(home, version, event):
+            receipt = version
+        else:
             return
-        if not publish(home, version, event):
+        if sent is None or sent.get(key) == receipt:
             return
         sent.pop(key, None)
         if len(sent) >= LIMIT:
             del sent[next(iter(sent))]
-        sent[key] = version
+        sent[key] = receipt
         try:
             save_versions(path, initial, sent)
         except (OSError, ValueError, RecursionError):
@@ -159,7 +227,8 @@ def main():
     home = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex").expanduser()
     try:
         version = verified_version(home)
-        refresh(home, data.get("session_id"), version, event)
+        path = data.get("transcript_path") if event == "UserPromptSubmit" or data.get("source") == "resume" else None
+        refresh(home, data.get("session_id"), version, event, path)
     except ValueError as error:
         emit(str(error), event)
     except OSError:
