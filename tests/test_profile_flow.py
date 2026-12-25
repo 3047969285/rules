@@ -62,6 +62,8 @@ class ProfileFlow(unittest.TestCase):
                      if p.is_file() and "__pycache__" not in p.parts and not p.name.startswith(".")}
             self.assertEqual(files, set(expected))
             shutil.copytree(source, installed/name)
+        self.assertNotEqual(run(*self.args, "check")[0], 0)
+        self.profile("enable")
         self.profile("check")
         commands = [["bin/rulehub", *self.args, action] for action in ("check", "audit")]
         commands.append(["codex-profile/profile.py", "check"])
@@ -170,7 +172,9 @@ class ProfileFlow(unittest.TestCase):
             for term in ("独立构思", "明确要求的一致性", "关键差异", "事后编造", "撤销失效假设",
                          "最接近目标的版本", "同条件对照改前改后", "复验成品",
                          "整体得失", "重选方法", "排查同源问题", "按实际职责、行为和影响判断",
-                         "依据可核实的结果更新状态", "从目标倒推验收条件和必要依赖", "局部通过不代表整体完成"):
+                         "依据可核实的结果更新状态", "从目标倒推验收条件和必要依赖", "局部通过不代表整体完成",
+                         "改动前后的实质差异", "已完成和进行中的改动", "复查受影响的决定",
+                         "择优整合各版本已验证且兼容的长处"):
                 self.assertEqual(entry.count(term), 1, term)
 
     def test_every_always_rule_reaches_the_active_entry_once(self):

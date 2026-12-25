@@ -148,7 +148,7 @@ def main(data, inputs, *, combined=False):
                 paths.append(path)
     if not before:
         import stage_gate
-        stage_gate.track(data, inputs)
+        stage_gate.handle(data, inputs)
         if paths and (notes := list(post(paths))):
             out = {"hookEventName": "PostToolUse", "additionalContext": "\n".join(notes[:10])}
             print(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
@@ -159,9 +159,8 @@ def main(data, inputs, *, combined=False):
         if result := secret_guard.check(inputs):
             results.insert(0, result)
         # 已有拦截或询问时仍检查阶段，但不能消耗这次写入的名额。
-        if result := stage_gate.check(inputs, session, preview_only=bool(results)):
+        if result := stage_gate.handle(data, inputs, allowed=not results):
             results.insert(0, result)
-        stage_gate.track(data, inputs, allowed=not results)
     emit_decisions(results)
 
 

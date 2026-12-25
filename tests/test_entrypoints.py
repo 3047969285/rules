@@ -63,11 +63,69 @@ class WriteEntry(PipelineBase):
             self.assertEqual(self.check_write("Bash", command), {})
 
     def event(self, phase, tool, values, **extra):
-        payload = dict(hook_event_name=phase, session_id="combined", cwd=self.proj,
+        payload = dict(hook_event_name=phase, session_id=extra.pop("session_id", "combined"), cwd=self.proj,
                        tool_name=tool, tool_input=values, **extra)
         result = subprocess.run(registered_command(phase, tool), input=json.dumps(payload),
                                 text=True, capture_output=True, check=True)
         return json.loads(result.stdout or "{}").get("hookSpecificOutput", {})
+
+    def test_change_risk_tracks_affected_declarations_across_tools(self):
+        path = self.src("Order.java")
+        old = 'class Order {\n @Transactional\n public void submit() {}\n}\n'
+        cli.write(path, old)
+        gone = old.replace(" @Transactional\n", "")
+        for tool, values in (
+                ("Write", dict(file_path=path, content=gone)),
+                ("Edit", dict(file_path=path, old_string="@Transactional", new_string="")),
+                ("MultiEdit", dict(file_path=path, edits=[dict(old_string="submit", new_string="send")])),
+                ("apply_patch", dict(command=f"*** Begin Patch\n*** Delete File: {path}\n*** End Patch"))):
+            decision = self.event("PreToolUse", tool, values)
+            self.assertEqual(decision["permissionDecision"], "deny", tool)
+            self.assertIn("标准", decision["permissionDecisionReason"])
+        for new in (old, old.replace("Order {", "Order { // note"), old.replace("public", "/*doc*/ public")):
+            self.assertEqual(self.event("PreToolUse", "Write", dict(file_path=path, content=new)), {})
+        mapping = old.replace("@Transactional", '@GetMapping(value = {"/a", "/b"})')
+        cli.write(path, mapping)
+        edit = dict(file_path=path, old_string='"/b"', new_string='"/c"')
+        self.assertEqual(self.event("PreToolUse", "Edit", edit)["permissionDecision"], "deny")
+        mapper = self.src("OrderMapper.xml")
+        cli.write(mapper, "<mapper><select>select id from t</select></mapper>")
+        self.assertEqual(self.event("PreToolUse", "Write", dict(file_path=mapper, content=""))["permissionDecision"], "deny")
+
+    def test_overlapping_calls_reserve_only_while_outstanding(self):
+        from concurrent.futures import ThreadPoolExecutor
+        items = {k: dict(file_path=self.src(k+".java"), content="class "+k+" {}") for k in ("One", "Two")}
+        def submit(key):
+            return self.event("PreToolUse", "Write", items[key], tool_use_id=key)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = dict(zip(items, pool.map(submit, items)))
+        winners = [k for k, v in results.items() if not v]
+        self.assertEqual(len(winners), 1, results)
+        first, = winners
+        second, = set(items) - set(winners)
+        self.assertIn("尚未返回", results[second]["permissionDecisionReason"])
+        self.assertFalse(task.session_files("combined", self.proj)[1])
+        self.event("PostToolUse", "Write", items[first], tool_use_id=first, tool_response={"success":False})
+        self.assertEqual(submit(second), {})
+        cli.write(items[second]["file_path"], items[second]["content"])
+        self.event("PostToolUse", "Write", items[second], tool_use_id=second)
+        self.assertIn("第二个", submit(first)["permissionDecisionReason"])
+        self.assertEqual(task.session_files("combined", self.proj)[1], {os.path.realpath(items[second]["file_path"])})
+        self.assertFalse(list((Path(os.environ["RULEHUB_CACHE"])/"pending").glob("*.json")))
+
+    def test_expired_or_unrelated_calls_do_not_block(self):
+        item = dict(file_path=self.src("One.java"), content="class One {}")
+        other = dict(file_path=self.src("Two.java"), content="class Two {}")
+        self.assertEqual(self.event("PreToolUse", "Write", item, call_id="one"), {})
+        root = Path(os.environ["RULEHUB_CACHE"])/"pending"
+        pending, = root.glob("*.json")
+        self.assertNotIn("One.java", pending.read_text())
+        self.assertEqual(self.event("PreToolUse", "Write", other, session_id="other", call_id="two"), {})
+        self.assertEqual(self.event("PreToolUse", "Write", other, call_id="three")["permissionDecision"], "deny")
+        self.event("PostToolUse", "Write", other, session_id="other", call_id="two")
+        os.utime(pending, (0, 0))
+        self.assertEqual(self.event("PreToolUse", "Write", other, call_id="four"), {})
+        self.assertFalse(pending.exists())
 
     def test_source_set_overrides_file_name(self):
         for name in ("PaymentSelfTest.java", "PaymentTests.java", "PaymentIT.java"):

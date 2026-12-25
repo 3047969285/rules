@@ -152,10 +152,44 @@ class SessionRefresh(ProfileFixture):
 
 
 class Installation(ProfileFixture):
+    def test_dependency_release_refreshes_only_affected_profiles(self):
+        from rulehub import audit
+        import hashlib
+        with patch.object(compiler, "HOME", self.home):
+            base = self.base.read_bytes()
+            initial = compiler.build(base)
+            folder = self.home/"skills/frontend-design"
+            manifest = audit.SKILL_FILES["frontend-design"]
+            relative = "references/visual.md"
+            update = b"revised"
+            revised = {relative: hashlib.sha256(update).hexdigest()}
+            with patch.dict(manifest, revised):
+                self.assertEqual(compiler.build(base), initial)
+            shutil.copytree(compiler.HERE.parent/"skills/frontend-design", folder)
+            installed = compiler.build(base)
+            self.assertNotEqual(installed, initial)
+            (folder/relative).write_bytes(update)
+            with self.assertRaisesRegex(ValueError, "visual.md"):
+                compiler.build(base)
+            with patch.dict(manifest, revised):
+                upgraded = compiler.build(base)
+                self.assertNotEqual(installed, upgraded)
+                self.assertEqual(upgraded, compiler.build(base))
+                self.dest.write_bytes(installed)
+                v1 = codex_router.verified_version(self.home)
+                self.dest.write_bytes(upgraded)
+                v2 = codex_router.verified_version(self.home)
+                with patch("codex_router.emit") as emit:
+                    for v in (v1, v1, v2, v2):
+                        self.dest.write_bytes(installed if v == v1 else upgraded)
+                        codex_router.refresh(self.home, "one-session", v)
+                    self.assertEqual(emit.call_count, 2)
+
     def test_review_stale_candidate_cannot_approve_changed_skill(self):
         # 在副本中运行，避免验收修改发行目录。
         copy = self.home / "compiler"
         copy.mkdir()
+        shutil.copytree(compiler.HERE.parent/"rulehub", self.home/"rulehub")
         for name in ("profile.py", "lifecycle.py", "health.py", "core.md", "java.md",
                      "rules-baseline.json", "reviewed.sha256"):
             shutil.copyfile(compiler.HERE/name, copy/name)

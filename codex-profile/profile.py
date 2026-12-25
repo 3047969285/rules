@@ -7,6 +7,8 @@ from pathlib import Path
 from lifecycle import V4_DRIVER, active_router, apply, digest, locked, read, router_files
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from rulehub import audit
 HOME = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex").expanduser().absolute()
 BASE = HOME/"AGENTS.md"
 OUT = HOME/"AGENTS.override.md"
@@ -74,7 +76,9 @@ def build(data, reviewed=None, baseline=None, skills=None):
     personal = (prefix + "\n" + suffix).replace("；", "。").splitlines()
     template = compose(block, names, set(personal))
     # 专项分册正文变化时，目录和常驻正文可能完全相同。将审核过的分册集计入入口版本。
-    edition = digest(json.dumps(baseline, sort_keys=True, separators=(",", ":")).encode())[:20]
+    if problems := audit.skill_issues(HOME, notices=False):
+        raise ValueError("\n".join(problems))
+    edition = audit.skill_edition(HOME, baseline)
     body = (prefix + template + f"\n\n<!-- rulehub-skills {edition} -->" + suffix).encode()
     result = f"<!-- codex-profile-v4 {digest(body)} {digest(data)} -->\n".encode()+body
     if len(result)>32768:
@@ -205,15 +209,9 @@ def run(action):
         if active_router(HOME) != current_release():
             raise ValueError("当前路由与发行版不一致")
     if action in ("check", "status"):
-        if not (HERE.parent/"rulehub/audit.py").is_file():
-            raise ValueError("缺少发行版依赖检查模块，无法核验独立能力")
-        sys.path.insert(0, str(HERE.parent))
-        from rulehub.audit import skill_issues
-        problems = skill_issues(HOME)
-        if problems and action == "check":
-            raise ValueError("\n".join(problems))
-        if problems:
-            print("\n".join(problems))
+        missing = [n for n in audit.SKILL_FILES if not os.path.lexists(HOME/"skills"/n)]
+        if missing:
+            print("可选能力未安装，使用分册回退，未核验 " + "、".join(missing))
     if action=="check":
         return
     if action=="preview":

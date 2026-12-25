@@ -33,7 +33,15 @@ SKILL_FILES = {
 }
 
 
-def skill_issues(root):
+def skill_edition(root, baseline):
+    """同一份已复核清单决定入口版本。未安装的可选能力不影响版本。"""
+    active = {name: manifest for name, manifest in SKILL_FILES.items()
+              if os.path.lexists(Path(root)/"skills"/name)}
+    payload = {"rules": baseline, "dependencies": active}
+    return sha(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode())[:20]
+
+
+def skill_issues(root, *, notices=True):
     """缺省的可选能力只提示回退。已安装则逐项核对发行文件，不导入本地代码。"""
     issues, absent = [], []
     base = Path(root)/"skills"
@@ -52,7 +60,7 @@ def skill_issues(root):
                     issues.append("依赖文件与发行版不一致 " + key)
             except (OSError, files.Conflict):
                 issues.append("无法核验依赖文件 " + key)
-    if absent:
+    if absent and notices:
         print("可选能力未安装，使用分册回退，未核验 " + "、".join(absent))
     return issues
 
@@ -79,6 +87,9 @@ def override_issues(home):
         actual = {p.parent.name: sha(p.read_bytes()) for p in (root/"skills").glob("rs-*/SKILL.md")}
         if expected != actual:
             issues.append("Codex 分册与发行基线不一致，请检查 profile.py review")
+        stamp = f"<!-- rulehub-skills {skill_edition(root, expected)} -->".encode()
+        if stamp not in body:
+            issues.append("Codex 分册或依赖版本变化，请复核后重新部署")
         block = base.read_text()
         a, b = block.find(targets.BEGIN), block.find(targets.END)
         if a < 0 or b < a or sha(block[a:b+len(targets.END)].encode()) != (directory/"reviewed.sha256").read_text().strip():
