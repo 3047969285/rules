@@ -198,6 +198,17 @@ class ProfileFlow(unittest.TestCase):
                          "优先用指定版本", "汇总前单列退步", "用户入口复验", "只暂停受阻部分"):
                 self.assertEqual(entry.count(term), 1, term)
 
+    def test_independence_guard_survives_compilation(self):
+        """核对断言完整性。是否随观点改变事实判断，另做同条件行为对照。"""
+        codex = self.deploy()
+        claude = "\n".join(p.read_text() for p in (self.home/".claude/rules").glob("rs-*.md"))
+        cursor = (self.home/".cursor/rulehub/user-rules-paste.txt").read_text()
+        for entry in (codex, claude, cursor):
+            principle, = [line for line in entry.splitlines() if line.startswith("- 独立思考")]
+            for requirement in ("尊重偏好", "事实凭证据", "不盲从用户", "旧方案", "权威", "己见",
+                                "分歧讲依据", "主动提出更优解"):
+                self.assertIn(requirement, principle)
+
     def test_every_always_rule_reaches_the_active_entry_once(self):
         body = self.deploy()
         rules, issues = model.load_rules(self.src)
