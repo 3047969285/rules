@@ -12,8 +12,9 @@ V3_DRIVER = "fd64a00ea853e3b094c64a98e8c8453cd552522407e74d3bbd057b5a2acf680f"
 V4_ORIGINAL_DRIVER = "4a18f4b7b8ba18c3237ea3710c02dac7e7ca02b5dda81a31fd16b8d00cf197b5"
 V4_PREVIOUS_DRIVER = "55e8cec7c901c41811d6e9e22a821de65440bd3821e1388055783c0ffe74eb59"
 V4_CONTEXT_DRIVER = "bbe06fe425e8a6fa01dc5890568d8a301f65d83486b65927237369eb42b92373"
-V4_DRIVER = "45664f49435ff0c2e964b50e765770b5571082514bfa6486185d7b7ffbd15e71"
-RELEASES = {V4_CONTEXT_DRIVER: "v4", V3_DRIVER: "v3", V4_ORIGINAL_DRIVER: "v4", V4_PREVIOUS_DRIVER: "v4",
+V4_NATIVE_DRIVER = "45664f49435ff0c2e964b50e765770b5571082514bfa6486185d7b7ffbd15e71"
+V4_DRIVER = "e6d036bf4e96da6b209a4719a0028c07e3afb1661b035f02d7f4f410da8961a2"
+RELEASES = {V4_NATIVE_DRIVER: "v4", V4_CONTEXT_DRIVER: "v4", V3_DRIVER: "v3", V4_ORIGINAL_DRIVER: "v4", V4_PREVIOUS_DRIVER: "v4",
             "0af5e3ee1278806c1172ebca3ddd89c4df9748f512388a800bcca673d688244c": "v4",
             "09eccc2f49fc5fbc50b4da9a3e1fe983fb302c1da6f853fb4cced4978b67c1c6": "v4",
             "91811c2bd8a387c76fd5bdf55cc703fd8bd57134fc6468e337a63214c470c52f": "v4",
@@ -43,7 +44,7 @@ def router_files(home, script):
     driver = home / ("local-codex-router-" + stamp[:16] + ".py")
     handler = {"type": "command", "command": "/usr/bin/python3 -I -B " + shlex.quote(str(driver)), "timeout": 5}
     config = {"description": "Local Codex routing " + version, "hooks": {"UserPromptSubmit": [{"hooks": [handler]}]}}
-    if stamp in (V4_CONTEXT_DRIVER, V4_DRIVER):
+    if stamp in (V4_CONTEXT_DRIVER, V4_NATIVE_DRIVER, V4_DRIVER):
         config["hooks"]["SessionStart"] = [{"matcher": "^(resume|compact|fork)$", "hooks": [handler]}]
     return {driver: script, home / "hooks.json": (json.dumps(config, ensure_ascii=False, indent=2)+"\n").encode()}
 

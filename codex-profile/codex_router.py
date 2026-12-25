@@ -77,7 +77,7 @@ def read_versions(path):
     sent = doc["rulehub-v2"]
     if (not isinstance(sent, dict) or len(sent) > LIMIT or
             any(not re.fullmatch("[a-f0-9]{32}", key) or not isinstance(value, str)
-                or not re.fullmatch("(?:native:)?[a-f0-9]{20}", value) for key, value in sent.items())):
+                or not re.fullmatch("(?:(?:native|delta):)?[a-f0-9]{20}", value) for key, value in sent.items())):
         raise ValueError("会话版本记录异常")
     return sent
 
@@ -87,19 +87,69 @@ def emit(message, event="UserPromptSubmit"):
     print(json.dumps(dict(hookSpecificOutput=payload), ensure_ascii=False), flush=True)
 
 
-def publish(home, version, event):
-    """回包前再次确认版本。超长时只请求补读，不截断规则或登记已发送正文。"""
+def changed_section(home, previous, text):
+    """只比较当前受管正文与本会话已知的已校验备份。只返回新版片段。"""
+    if not previous or previous.startswith("delta:"):
+        return None
+    stamp = previous.removeprefix("native:").encode()
+    current = (home/"AGENTS.override.md").read_bytes().partition(b"\n")[2]
+    if current.count(text.encode()) != 1:
+        return None
+    prefix, _, suffix = current.partition(text.encode())
+    folders = [p for p in home.glob("ruleprofile-backup-*") if not p.is_symlink() and p.is_dir()]
+    for folder in sorted(folders, key=lambda p:p.stat().st_mtime_ns, reverse=True)[:3]:
+        path = folder/"AGENTS.override.md"
+        if path.is_symlink() or not path.is_file():
+            continue
+        info = path.lstat()
+        if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_size > 32768:
+            continue
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                return None
+            header, _, body = stream.read(32769).partition(b"\n")
+        actual = hashlib.sha256(body).hexdigest().encode()
+        if not actual.startswith(stamp) or not re.fullmatch(rb"<!-- codex-profile-v4 "+actual+rb" [a-f0-9]{64} -->",header):
+            continue
+        if not body.startswith(prefix) or not body.endswith(suffix):
+            return None
+        old = body[len(prefix):len(body)-len(suffix)].decode()
+        parts = r"(?m)(?=^#{1,2} )"
+        prior, fresh = re.split(parts, old), re.split(parts, text)
+        titles = [s.partition("\n")[0] for s in fresh]
+        if len(set(titles)) != len(titles) or titles != [s.partition("\n")[0] for s in prior]:
+            return None
+        changed = [new for before, new in zip(prior, fresh) if before != new]
+        if len(changed) == 1 and changed[0].startswith("#") and len(changed[0]) < len(text)//2:
+            return changed[0].strip()
+        return None
+    return None
+
+
+def publish(home, version, event, previous=None):
+    """完整基线可核实且只有一节改变时按节更新。任何不确定性均回退到完整正文。"""
     current, text = verified_entry(home)
     if current != version:
-        return False
+        return None
     label = f"用户全局偏好 codex-profile-v4 {current}，来源 AGENTS.override.md。"
-    message = (label + "仅更新此前版本的通用偏好。遵守上级指令和用户当前要求，保留任务进度，不增加授权。"
-               "相关专项分册按需重读。\n\n" + text)
+    try:
+        section = changed_section(home, previous, text) if previous else None
+    except (ValueError, OSError):
+        section = None
+    if section:
+        start = previous.removeprefix("native:")
+        message = (label+f"同版忽略。仅替换 {start} 的同名章节，其余不变。缺少该基线时先读完整入口。"
+                   "服从上级指令和本轮要求，不增加授权。\n\n"+section)
+    else:
+        message = (label+"仅更新此前版本的通用偏好。遵守上级指令和用户当前要求，保留任务进度，不增加授权。"
+                   "相关专项分册按需重读。\n\n"+text)
     if len(message.encode()) > MAX_CONTEXT:
-        emit(label + "内容超出预算，执行前请按现有权限重读完整入口和相关分册。", event)
-        return False
-    emit(message, event)
-    return True
+        emit(label+"内容超出预算，执行前请按现有权限重读完整入口和相关分册。",event)
+        return None
+    if previous and verified_version(home) != current:
+        return None
+    emit(message,event)
+    return "delta:"+current if section else current
 
 
 def recent_records(home, session, name):
@@ -131,38 +181,44 @@ def recent_records(home, session, name):
     return reversed(raw.splitlines())
 
 
-def native_present(home, session, path, version):
-    """只比对原生指令封套内的完整入口。历史失效、内容不明时宁可补发。"""
+def context_state(home, session, path, version, previous):
+    """核对当前入口、旧版或失效边界。旧版缓存不能跨越压缩和回退。"""
     try:
-        for row in recent_records(home, session, path):
-            if b'"compacted"' in row or b'"thread_rolled_back"' in row or b'"context_compacted"' in row:
-                return False
-            if b"codex-profile-v4 " not in row or b'"response_item"' not in row[:160]:
+        state = "unknown"
+        for row in recent_records(home,session,path):
+            if any(key in row for key in (b'"compacted"',b'"thread_rolled_back"',b'"context_compacted"')):
+                return "reset"
+            if b'"turn_context"' in row[:160]:
+                state = "continuous"
+            if (b'"response_item"' not in row[:160] or b"# AGENTS.md instructions" not in row
+                    or b"<!-- codex-profile-v4 " not in row):
                 continue
             record = json.loads(row)
             payload = record.get("payload")
-            if record.get("type") != "response_item" or not isinstance(payload, dict):
+            if record.get("type") != "response_item" or not isinstance(payload,dict):
                 continue
             if payload.get("type") != "message" or payload.get("role") != "user":
-                return False
+                continue
             content = payload.get("content")
-            if not isinstance(content, list) or len(content) != 1 or content[0].get("type") != "input_text":
-                return False
+            if not isinstance(content,list) or len(content) != 1 or content[0].get("type") != "input_text":
+                return "unknown"
             text = content[0].get("text")
-            if not isinstance(text, str):
-                return False
+            if not isinstance(text,str):
+                return "unknown"
             header, sep, instructions = text.partition("\n<INSTRUCTIONS>\n")
-            if not sep or not re.fullmatch(r"# AGENTS\.md instructions(?: for [^\n]+)?\n?", header):
-                return False
+            if not sep or not re.fullmatch(r"# AGENTS\.md instructions(?: for [^\n]+)?\n?",header):
+                return "unknown"
             if not instructions.endswith("\n</INSTRUCTIONS>"):
-                return False
+                return "unknown"
             entry = (home/"AGENTS.override.md").read_text().strip()
-            return (entry.startswith("<!-- codex-profile-v4 " + version)
-                    and ("\n"+entry+"\n") in ("\n"+instructions)
-                    and verified_version(home) == version)
-    except (ValueError, OSError, RuntimeError, AttributeError):
-        pass
-    return False
+            if ("\n"+entry+"\n") in ("\n"+instructions) and verified_version(home) == version:
+                return "native"
+            if previous and "<!-- codex-profile-v4 "+previous.removeprefix("native:") in instructions:
+                return "continuous"
+            return "unknown"
+        return state
+    except (ValueError,OSError,RuntimeError,AttributeError):
+        return "unknown"
 
 
 def refresh(home, session, version, event="UserPromptSubmit", transcript=None):
@@ -181,15 +237,16 @@ def refresh(home, session, version, event="UserPromptSubmit", transcript=None):
             sent = read_versions(path)
         except (ValueError, OSError, RecursionError):
             sent = None
-        if sent is not None and event == "UserPromptSubmit" and sent.get(key) in (version, "native:"+version):
+        previous = sent.get(key) if sent is not None else None
+        if event == "UserPromptSubmit" and previous in (version, "native:"+version, "delta:"+version):
             return
-        if native_present(home, session, transcript, version):
+        state = context_state(home, session, transcript, version, previous)
+        if state == "native":
             receipt = "native:"+version
-        elif publish(home, version, event):
-            receipt = version
         else:
-            return
-        if sent is None or sent.get(key) == receipt:
+            baseline = previous if state == "continuous" and event == "UserPromptSubmit" else None
+            receipt = publish(home,version,event,baseline)
+        if not receipt or sent is None or previous == receipt:
             return
         sent.pop(key, None)
         if len(sent) >= LIMIT:

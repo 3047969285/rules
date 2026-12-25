@@ -126,6 +126,84 @@ class NativeReceipt(ProfileFixture):
         self.assertIn("## 判断原则", self.submit("", "SessionStart", source="resume", **self.meta))
         self.assertEqual("", self.submit("again", **self.meta))
 
+    def change_entry(self, *pairs):
+        previous = self.dest.read_bytes()
+        backup = Path(tempfile.mkdtemp(prefix="ruleprofile-backup-",dir=self.home))/self.dest.name
+        backup.write_bytes(previous)
+        header, _, body = previous.partition(b"\n")
+        changed = body
+        for before, after in pairs:
+            self.assertIn(before.encode(), changed)
+            changed = changed.replace(before.encode(),after.encode())
+        header = header.replace(lifecycle.digest(body).encode(), lifecycle.digest(changed).encode())
+        self.dest.write_bytes(header+b"\n"+changed)
+        return backup
+
+    def test_update_precedes_native_message_and_never_resends_unchanged_sections(self):
+        self.assertIn("## 代码规范",self.submit("first",**self.meta))
+        self.path.write_text(self.native())
+        self.change_entry(("反向验证","反向验证并核实证据"))
+        result = self.submit("continue",**self.meta)
+        self.assertIn("反向验证并核实证据",result)
+        self.assertNotIn("## 代码规范",result)
+        self.assertLess(len(result),len(self.body)//2)
+        with patch.dict(os.environ, CODEX_SESSION_ID=self.sid):
+            stamp = codex_router.verified_version(self.home)
+            notice = compiler.current_notice(codex_router.read_versions(self.cache),stamp)
+            self.assertIn("当前会话有本版章节补发记录",notice)
+        self.assertIn("入口与当前规则有差异",self.call("status",False))
+        self.path.write_text(self.native(self.dest.read_text().strip()))
+        self.assertEqual("",self.submit("next",**self.meta))
+        self.assertEqual("",self.submit("","SessionStart",source="resume",**self.meta))
+        self.assertIn("## 代码规范",self.submit("","SessionStart",source="compact",**self.meta))
+        self.assertIn("## 代码规范",self.submit("fresh",session_id="new"))
+
+    def test_native_record_can_supply_verified_baseline(self):
+        self.path.write_text(self.native())
+        self.assertEqual("",self.submit("first",**self.meta))
+        self.change_entry(("反向验证","反向验证并核实证据"))
+        change = self.submit("next",**self.meta)
+        self.assertIn("反向验证并核实证据",change)
+        self.assertNotIn("## 代码规范",change)
+        self.assertNotIn("核实证据",self.cache.read_text())
+        self.change_entry(("核实证据","对照证据"))
+        self.assertIn("## 代码规范",self.submit("second change",**self.meta))
+
+    def test_unreliable_baseline_or_wider_changes_keep_full_delivery(self):
+        self.submit("first",**self.meta)
+        self.path.write_text(self.native())
+        backup = self.change_entry(("反向验证","反向验证并核实证据"))
+        backup.write_bytes(backup.read_bytes()+b"untrusted")
+        result=self.submit("next",**self.meta)
+        self.assertIn("## 代码规范",result)
+        self.assertNotIn("untrusted",result)
+        self.change_entry(("核实证据","对照证据"),("优先组合","优先用组合"))
+        self.assertIn("## 代码规范",self.submit("wider",**self.meta))
+        self.change_entry(("对照证据","核实事实"))
+        self.path.write_text(self.native()+'{"type":"compacted","payload":{}}\n')
+        self.assertIn("## 代码规范",self.submit("compacted",**self.meta))
+
+    def test_first_submit_after_resume_or_rollback_keeps_the_full_fallback(self):
+        self.submit("first",**self.meta)
+        self.change_entry(("反向验证","反向验证并核实证据"))
+        self.assertIn("## 代码规范",self.submit("","SessionStart",source="resume",**self.meta))
+        self.change_entry(("核实证据","对照证据"))
+        self.path.write_text('{"type":"event_msg","payload":{"type":"thread_rolled_back"}}\n')
+        self.assertIn("## 代码规范",self.submit("rollback",**self.meta))
+
+    def test_tool_output_cannot_mask_an_entry_or_pose_as_one(self):
+        self.assertIn("## 代码规范",self.submit("first",**self.meta))
+        self.change_entry(("反向验证","反向验证并核实证据"))
+        tools = json.dumps(dict(type="response_item",payload=dict(
+            type="custom_tool_call_output",output=self.dest.read_text())))+"\n"
+        turn = json.dumps(dict(type="turn_context",payload={}))+"\n"
+        self.path.write_text(tools+turn)
+        delta=self.submit("next",**self.meta)
+        self.assertIn("反向验证并核实证据",delta)
+        self.assertNotIn("## 代码规范",delta)
+        self.path.write_text(self.native(self.dest.read_text().strip())+tools+turn)
+        self.assertEqual("",self.submit("","SessionStart",source="resume",**self.meta))
+
     def test_invalid_cache_uses_native_evidence_without_overwriting(self):
         self.cache.write_bytes(b"unrelated")
         self.path.write_text(self.native())
