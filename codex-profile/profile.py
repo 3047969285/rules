@@ -161,16 +161,16 @@ def install(action, old, before, result):
     if all(before[p]==v for p,v in desired.items()):
         print("入口文件已安装，内容一致")
         if action=="deploy":
-            print("本机核对入口和会话版本，插件检查同步状态。实际调用以客户端为准。")
+            print("本机负责常驻规则刷新，插件检查同步状态。实际调用以客户端为准。")
         return
     if build(BASE.read_bytes())!=result:
         raise ValueError("规则已变化，请重试")
     apply(HOME,before,desired)
     print("Codex 入口已写入并校验。")
     if action=="deploy" and existing != new:
-        print("本机 Hook 已更新，请在 Codex 的 Hooks 中审查 Local Codex routing v4。")
+        print("请在 Codex 的 Hooks 中审查 Local Codex routing v4 的 UserPromptSubmit 和 SessionStart。")
     elif action=="deploy":
-        print("Hook 定义未变。启用后，旧会话下次提交时可核对新版本。")
+        print("Hook 定义未变。已启用的会话在下次提交或恢复时接收新版常驻规则。")
 
 
 def current_notice(sent, version):
@@ -179,11 +179,11 @@ def current_notice(sent, version):
     if not session or not session.strip():
         return "缺少会话标识，无法核实当前会话"
     key = hashlib.sha256(session.encode()).hexdigest()[:32]
-    return "当前会话有本版提示记录" if sent.get(key) == version else "当前会话未见本版提示记录"
+    return "当前会话有本版正文发送记录" if sent.get(key) == version else "当前会话未见本版正文发送记录"
 
 
 def show_status(old, result):
-    """只读区分已部署的文件、核对提示和客户端信任。"""
+    """只读区分已部署的文件、正文发送记录和客户端信任。"""
     if old is None:
         print("当前使用原版，未启用精简入口")
     elif old.startswith(b"<!-- codex-profile-v3 "):
@@ -201,10 +201,10 @@ def show_status(old, result):
             version = verified_version(HOME)
             sent = read_versions(HOME/STATE)
             print(current_notice(sent, version))
-            print("用户规则版本", version, "已发出本版核对提示的缓存会话数",
+            print("用户规则版本", version, "已发出本版常驻正文的缓存会话数",
                   sum(stamp == version for stamp in sent.values()), "（不代表模型已读取）")
         except (OSError, ValueError, RecursionError):
-            print("会话版本记录不可用，保留原件。无法确认版本提示是否发出。")
+            print("会话版本记录不可用，保留原件。无法确认正文是否发出。")
     if router and (HOME/"config.toml").is_file():
         from health import diagnose
         print(diagnose(HOME,router[HOME/"hooks.json"]))

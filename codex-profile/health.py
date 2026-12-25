@@ -104,9 +104,11 @@ def diagnose(home, raw):
         if home.resolve()!=resolved or config.read_text()!=text or (home/'hooks.json').read_bytes()!=raw:
             return '检查期间配置变化，请重试'
         paths = "，".join(k + v for k,v in states.items())
-        lines = ["插件同步状态检查" + plugin, "本机入口完整性检查 " + paths]
+        lines = ["插件同步状态检查" + plugin, "本机入口完整性检查 UserPromptSubmit " + paths]
         if modes:
             lines.append("隔离 CLI 检查 " + "。".join(f"{name}使用{key}，{states[key]}" for name,key in modes))
+        if "SessionStart" in json.loads(raw).get("hooks", {}):
+            lines.append("恢复和压缩另用 SessionStart，请在客户端单独核对该项信任。")
         if any(state != "信任指纹匹配" for state in states.values()):
             lines.append("请在使用的客户端核对设置 → Hooks → Local Codex routing v4")
         return "\n".join(lines + ["实际会话调用尚未验证"])

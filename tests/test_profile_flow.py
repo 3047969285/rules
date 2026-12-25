@@ -141,7 +141,10 @@ class ProfileFlow(unittest.TestCase):
         self.assertEqual(hook, self.entry.with_name("hooks.json").read_bytes())
         self.assertNotIn("SKILL_ONLY_TEST_CHANGE", latest)
         self.assertNotEqual(first, latest)
-        self.assertIn(latest.split()[2][:20], submit())
+        message = json.loads(submit())["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(latest.split()[2][:20], message)
+        self.assertIn("## 判断原则",message)
+        self.assertNotIn("SKILL_ONLY_TEST_CHANGE",message)
         self.assertEqual(submit(), "")
 
     def test_followups_keep_the_common_rule_without_domain_hints(self):
@@ -155,7 +158,10 @@ class ProfileFlow(unittest.TestCase):
             result = subprocess.run([sys.executable, "-B", str(self.driver/"codex_router.py")],
                                     input=event, text=True, env=dict(os.environ, CODEX_HOME=str(self.entry.parent)),
                                     capture_output=True, check=True, timeout=5)
-            self.assertEqual(result.stdout, "", turn)
+            payload=json.loads(result.stdout)["hookSpecificOutput"]
+            self.assertEqual(payload["hookEventName"],"UserPromptSubmit")
+            self.assertIn(guidance,payload["additionalContext"])
+            self.assertNotIn("用户原话",payload["additionalContext"])
         self.assertEqual(entry, self.entry.read_text())
 
     def test_tuning_scope_and_reuse_reach_the_compact_entry(self):

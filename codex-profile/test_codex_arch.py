@@ -38,34 +38,123 @@ class ProfileFixture(unittest.TestCase):
         return p.stdout+p.stderr
 
     def submit(self, prompt, event="UserPromptSubmit", **extra):
-        hook=json.loads(self.hooks.read_bytes())["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+        handlers=json.loads(self.hooks.read_bytes())["hooks"]
+        hook=handlers[event if event=="SessionStart" else "UserPromptSubmit"][0]["hooks"][0]
         args=shlex.split(hook["command"])
         self.assertEqual(args[:3],["/usr/bin/python3","-I","-B"])
         p=subprocess.run(args,input=json.dumps(dict(prompt=prompt,hook_event_name=event,**extra)),
                          env=self.env,text=True,capture_output=True,timeout=5,check=True)
         if not p.stdout:return ""
-        return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+        payload=json.loads(p.stdout)["hookSpecificOutput"]
+        self.assertEqual(payload["hookEventName"],event)
+        return payload["additionalContext"]
 
 
 class SessionRefresh(ProfileFixture):
-    def test_notice_is_scoped_to_the_current_session_and_version(self):
+    def test_existing_session_receives_actual_updated_rules_without_user_text(self):
+        self.base.write_bytes(b"private-before\n"+self.base.read_bytes()+b"\nprivate-after")
+        self.call("deploy")
+        key = "existing"
+        first = self.submit("irrelevant",session_id=key)
+        self.assertIn("## 判断原则", first)
+        self.assertNotIn("private-before",first)
+        self.assertNotIn("private-after",first)
+        self.assertEqual(self.submit("same",session_id=key),"")
+        self.assertLessEqual(len(first.encode()),codex_router.MAX_CONTEXT)
+        template = self.home/"edited"
+        template.mkdir()
+        for name in ("core.md","java.md","rules-baseline.json","reviewed.sha256"):
+            shutil.copyfile(compiler.HERE/name,template/name)
+        (template/"core.md").write_text("新验收要求保持前后状态一致。")
+        with patch.multiple(compiler,HOME=self.home,HERE=template,BASE=self.base,OUT=self.dest):
+            compiler.run("enable")
+        changed=self.submit("private-question",session_id=key)
+        self.assertIn("新验收要求",changed)
+        self.assertNotIn("private-",changed)
+        self.assertNotIn("新验收要求",first)
+        self.assertEqual(self.submit("same",session_id=key),"")
+        self.assertEqual(self.submit("anything",session_id="parallel"),changed)
+
+    def test_resume_and_compaction_restore_the_current_context(self):
+        self.call("deploy")
+        registered=json.loads(self.hooks.read_bytes())["hooks"]["SessionStart"][0]
+        first=self.submit("payload",session_id="same")
+        for source in ("resume","compact","fork"):
+            self.assertRegex(source,registered["matcher"])
+            self.assertEqual(first,self.submit("", "SessionStart", source=source, session_id="same"))
+            self.assertEqual("",self.submit("next",session_id="same"))
+        self.assertEqual("",self.submit("", "SessionStart", source="irrelevant", session_id="same"))
+
+    def test_oversize_and_failed_output_do_not_consume_the_version(self):
+        self.call("deploy")
+        stamp = codex_router.verified_version(self.home)
+        with patch("codex_router.MAX_CONTEXT",100), patch("codex_router.emit") as output:
+            codex_router.refresh(self.home,"s",stamp)
+            self.assertIn("超出预算",output.call_args.args[0])
+            self.assertNotIn("## 判断原则",output.call_args.args[0])
+        with patch("codex_router.emit", side_effect=BrokenPipeError):
+            with self.assertRaises(BrokenPipeError):
+                codex_router.refresh(self.home,"s",stamp)
+        self.assertFalse((self.home/codex_router.STATE).exists())
+        self.assertIn("## 判断原则",self.submit("again",session_id="s"))
+
+    def test_changed_entry_during_delivery_cannot_mark_the_old_version_sent(self):
+        self.call("deploy")
+        stamp = codex_router.verified_version(self.home)
+        self.base.write_bytes(self.base.read_bytes()+b"\nnew-private")
+        self.call("deploy")
+        with patch("codex_router.emit") as output:
+            codex_router.refresh(self.home,"s",stamp)
+            output.assert_not_called()
+        self.assertFalse((self.home/codex_router.STATE).exists())
+        self.assertIn("## 判断原则",self.submit("again",session_id="s"))
+
+    def test_read_only_cache_does_not_suppress_delivery(self):
+        self.call("deploy")
+        stamp=codex_router.verified_version(self.home)
+        with patch("codex_router.tempfile.NamedTemporaryFile",side_effect=PermissionError), \
+                patch("codex_router.emit") as output:
+            codex_router.refresh(self.home,"test",stamp)
+        output.assert_called_once()
+        self.assertIn("## 判断原则",output.call_args.args[0])
+        self.assertFalse((self.home/codex_router.STATE).exists())
+
+    def test_legacy_notice_is_not_a_delivery_receipt(self):
+        self.call("deploy")
+        import hashlib
+        legacy=self.home/".rulehub-session-versions.json"
+        key=hashlib.sha256(b"same").hexdigest()[:32]
+        original=json.dumps({"rulehub-v1":{key:codex_router.verified_version(self.home)}})
+        legacy.write_text(original)
+        legacy.chmod(0o600)
+        self.assertIn("## 判断原则",self.submit("continue",session_id="same"))
+        self.assertEqual(original,legacy.read_text())
+
+    def test_sessionless_delivery_uses_no_shared_key(self):
+        self.call("deploy")
+        for prompt in ("继续","换个目标"):
+            self.assertIn("## 判断原则",self.submit(prompt))
+        self.assertFalse((self.home/codex_router.STATE).exists())
+
+
+    def test_receipt_is_scoped_to_the_current_session_and_version(self):
         self.call("deploy")
         session = "private-session-fixture"
         self.env.pop("CODEX_THREAD_ID", None)
         self.env["CODEX_SESSION_ID"] = session
         self.submit("start", session_id="someone-else")
-        self.assertIn("当前会话未见本版提示记录", self.call("status"))
+        self.assertIn("当前会话未见本版正文发送记录", self.call("status"))
         self.submit("start", session_id=session)
         report = self.call("status")
-        self.assertIn("当前会话有本版提示记录", report)
+        self.assertIn("当前会话有本版正文发送记录", report)
         self.assertNotIn(session, report)
         self.base.write_bytes(self.base.read_bytes()+b"\nnew-version")
         self.call("deploy")
-        self.assertIn("当前会话未见本版提示记录", self.call("status"))
+        self.assertIn("当前会话未见本版正文发送记录", self.call("status"))
         self.env.pop("CODEX_SESSION_ID")
         self.assertIn("缺少会话标识", self.call("status"))
 
-    def test_notice_per_session_per_version_and_rollback(self):
+    def test_context_per_session_per_version_and_rollback(self):
         self.call("deploy")
         first = self.dest.read_bytes()
         original = self.base.read_bytes()
@@ -81,7 +170,8 @@ class SessionRefresh(ProfileFixture):
         self.assertNotIn(key, msg+cache.read_text())
         self.assertNotIn(probe_prompt, msg+cache.read_text())
         self.assertNotIn(str(self.home), msg+cache.read_text())
-        self.assertNotIn("代码规范", msg+cache.read_text())
+        self.assertIn("## 代码规范", msg)
+        self.assertNotIn("代码规范",cache.read_text())
         self.assertEqual(self.submit("别改了", session_id=key), "")
         self.assertEqual(self.submit("换语境", session_id=key, cwd="/another"), "")
         self.assertEqual(cache.stat().st_ino, info.st_ino)
@@ -114,7 +204,7 @@ class SessionRefresh(ProfileFixture):
 
     def test_bad_session_or_unrelated_event_is_inert(self):
         self.call("deploy")
-        for key in (None, "", "   ", [], 4, "z"*257):
+        for key in ("", "   ", [], 4, "z"*257):
             self.assertEqual(self.submit("anything", session_id=key), "")
         self.assertEqual(self.submit("anything", "Stop", session_id="s"), "")
         self.assertFalse((self.home/codex_router.STATE).exists())
@@ -129,14 +219,14 @@ class SessionRefresh(ProfileFixture):
         cache = self.home/codex_router.STATE
         original = self.base.read_bytes()
         cache.symlink_to(self.base)
-        self.assertEqual(self.submit("s", session_id="s"), "")
+        self.assertIn("## 判断原则",self.submit("s", session_id="s"))
         self.assertTrue(cache.is_symlink())
         self.assertEqual(self.base.read_bytes(), original)
         cache.unlink()
         for body in (b"foreign", b'{"other":"content"}', b'x'*40000, b'{"rulehub-v1":{"a":"b"}}'):
             cache.write_bytes(body)
             cache.chmod(0o600)
-            self.assertEqual(self.submit("s", session_id="s"), "")
+            self.assertIn("## 判断原则",self.submit("s", session_id="s"))
             self.assertEqual(cache.read_bytes(), body)
         self.assertIn("版本记录不可用", self.call("status"))
 
@@ -145,8 +235,10 @@ class SessionRefresh(ProfileFixture):
         before = set(self.home.iterdir())
         stamp = codex_router.verified_version(self.home)
         with patch("codex_router.json.dump", side_effect=OSError("full")):
-            with self.assertRaises(OSError):
+            with patch("codex_router.emit") as output:
                 codex_router.refresh(self.home, "abc", stamp)
+                output.assert_called_once()
+        self.assertFalse((self.home/codex_router.STATE).exists())
         self.assertEqual(set(self.home.iterdir()), before)
         with patch("codex_router.LIMIT", 2), patch("codex_router.emit") as notify:
             for session in ("a","a","b","c","b","a"):
@@ -164,7 +256,7 @@ class SessionRefresh(ProfileFixture):
             cache.write_text("occupied")
         with patch("codex_router.json.dump", side_effect=change), patch("codex_router.emit") as output:
             codex_router.refresh(self.home, "abc", stamp)
-            output.assert_not_called()
+            output.assert_called_once()
         self.assertEqual(cache.read_text(), "occupied")
 
 
@@ -252,7 +344,7 @@ class Installation(ProfileFixture):
         self.assertEqual(self.dest.stat().st_ino,stamp)
         self.assertIn("内容一致",self.call("status"))
         for turn in ("你好", "继续改规则体系", "修改 Java 接口", "建模", "x"*9000):
-            self.assertEqual(self.submit(turn), "")
+            self.assertIn("## 判断原则",self.submit(turn))
         self.assertEqual(self.submit("修改 Java 接口","Stop"),"")
         self.assertEqual(len(list(self.home.glob("local-codex-router-*.py"))),1)
         self.call("restore")
@@ -278,7 +370,7 @@ class Installation(ProfileFixture):
             compiler.run("deploy")
         self.assertIn("routing v4",self.hooks.read_text())
         self.assertTrue(self.dest.read_bytes().startswith(b"<!-- codex-profile-v4 "))
-        self.assertEqual("",self.submit("Java 添加唯一索引"))
+        self.assertIn("## 判断原则",self.submit("Java 添加唯一索引"))
         self.assertEqual(len(list(self.home.glob("local-codex-router-*.py"))),1)
         backup, = self.home.glob("ruleprofile-backup-*")
         for path,data in {**previous,self.dest:original}.items():
@@ -358,7 +450,9 @@ class Installation(ProfileFixture):
         self.call("status",False)
         self.call("deploy")
         for turn in ("你好", "继续改规则体系", "修改 Java 接口", "建模", "x"*9000):
-            self.assertEqual(self.submit(turn), "")
+            reply=self.submit(turn)
+            self.assertIn("## 判断原则",reply)
+            self.assertNotIn("new user preference",reply)
         self.assertIn("new user preference",self.dest.read_text())
 
     def test_unknown_hook_is_not_merged(self):
