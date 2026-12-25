@@ -97,6 +97,21 @@ def override_issues(home):
     return issues
 
 
+def target_issues(root, generated, block, home, *, notices=True):
+    """三个检查入口核对同一套文件、有效入口和依赖。"""
+    issues = [f"{root}: {msg}" for msg in targets.drift(root, generated)]
+    for relative, content in generated.items():
+        issues.extend(f"{relative}: {msg}" for msg in targets.validate(relative, content))
+    if block and root == os.path.dirname(block[0]):
+        issues.extend(targets.agents_drift(*block))
+        issues.extend(override_issues(home))
+        issues.extend(skill_issues(root, notices=notices))
+        for relative in generated:
+            if relative.startswith("skills/") and (Path(home).expanduser()/".agents"/relative).is_file():
+                issues.append(f"发现与 Codex 重名的技能 .agents/{relative}，请核对并归档重复来源")
+    return issues
+
+
 def report(args, rules, src, known=()):
     auto, manual, missing, gaps, stale = enforcers.report(rules, enforcers.load(src))
     external, prompt, local = [], [], []

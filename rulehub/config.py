@@ -1,5 +1,6 @@
 """配置读取 钩子与命令行共用 文件 ~/.config/rulehub/config.json"""
 import json
+import math
 import hashlib
 import os
 import time
@@ -15,13 +16,27 @@ def config_path():
     return os.environ.get("RULEHUB_CONFIG") or os.path.expanduser("~/.config/rulehub/config.json")
 
 
+TRIAL_TTL = 3600
+
+
+def parse_config(raw):
+    """无歧义地读取原配置。试运行的损坏字段不能隐式关闭正式检查。"""
+    from .review_run import parse_evidence
+    data = parse_evidence(raw)
+    if not isinstance(data, dict):
+        raise ValueError("配置顶层必须为对象")
+    trials = data.get("experimental", {})
+    if not isinstance(trials, dict) or any(
+            not key.strip() or type(value) not in (int, float) or not -2**53 < value < 2**53
+            or not math.isfinite(value) for key, value in trials.items()):
+        raise ValueError("试运行配置无效")
+    return data
+
+
 def config(*, strict=False):
     try:
         with open(config_path(), encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            raise ValueError("配置顶层必须为对象")
-        return data
+            return parse_config(f.read())
     except FileNotFoundError:
         if not strict or not os.path.lexists(config_path()):
             return {}
@@ -39,10 +54,11 @@ def enabled(name):
     return not (isinstance(hooks, dict) and hooks.get(name) is False)
 
 
-def trial_rules():
-    """试运行中的规则到开始时间 键 config.json 的 experimental"""
-    exp = config().get("experimental")
-    return exp if isinstance(exp, dict) else {}
+def trial_rules(data=None):
+    """只在有效期内降级，读取时不刷新开始时间、不回写配置。"""
+    trials = (config() if data is None else data).get("experimental", {})
+    now = time.time()
+    return {key: start for key, start in trials.items() if 0 < start <= now < start + TRIAL_TTL}
 
 
 def trial(rule):

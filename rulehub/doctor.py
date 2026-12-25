@@ -5,7 +5,7 @@ import shutil
 import sys
 import time
 
-from . import enforcers, status, task
+from . import audit, enforcers, status, task
 from . import targets as T
 from .cli import Fatal, plan, resolve_source, upstream_warning
 from .model import ALWAYS_BUDGET, always_bytes, load_rules
@@ -38,11 +38,15 @@ def check_targets(args, rules, src):
     for root, files in roots:
         if os.path.islink(root) and not os.path.exists(root):
             out.append(("fail", f"{root} 是悬空链接 固态未挂载?"))
-        elif not os.access(root if os.path.exists(root) else os.path.dirname(root), os.W_OK):
+            continue
+        writable = os.access(root if os.path.exists(root) else os.path.dirname(root), os.W_OK)
+        if not writable:
             out.append(("fail", f"{root} 不可写"))
-        else:
-            bad = T.drift(root, files)
-            out.append(("warn", f"{root} 有 {len(bad)} 处与规则源不一致 运行 sync") if bad else ("ok", f"{root} 与规则源一致"))
+        problems = audit.target_issues(root, files, block, args.home, notices=False)
+        if problems:
+            out.extend(("fail", problem) for problem in problems)
+        elif writable:
+            out.append(("ok", f"{root} 与规则源一致"))
     if block:
         size = os.path.getsize(block[0]) if os.path.exists(block[0]) else 0
         out.append(("warn" if size > T.AGENTS_LIMIT * 0.8 else "ok", f"Codex AGENTS.md {size} 字节 上限 {T.AGENTS_LIMIT}"))

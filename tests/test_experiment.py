@@ -25,7 +25,7 @@ class TrialHookTests(HookRunner, unittest.TestCase):
 
     def cfg(self, *rules):
         path = os.path.join(self.tmp.name, "c.json")
-        write(path, json.dumps({"experimental": {r: 1.0 for r in rules}}))
+        write(path, json.dumps({"experimental": {r: time.time() for r in rules}}))
         return path
 
     def call_logged(self, script, payload, *rules):
@@ -121,6 +121,31 @@ class ExperimentCommandTests(Base):
     def config(self):
         with open(self.cfg, encoding="utf-8") as f:
             return json.load(f)
+
+    def test_damaged_config_is_not_replaced_or_echoed(self):
+        for original in ('{"local-private":', '[]', '{"experimental":[]}', '{"experimental":{"x":"bad"}}',
+                         '{"hooks":{},"hooks":{}}', '{"experimental":{"x":NaN}}'):
+            write(self.cfg, original)
+            for action in ("start", "stop"):
+                rc, out, err = self.exp(action, "core-always")
+                self.assertNotEqual(rc, 0)
+                self.assertNotIn("local-private", out + err)
+                with open(self.cfg) as stream:
+                    self.assertEqual(stream.read(), original)
+
+    def test_expired_trials_recover_without_another_command(self):
+        from rulehub.config import trial
+        from unittest.mock import patch
+        with patch("time.time", return_value=10000):
+            for offset in (-3600, -3601, -90*86400, 1):
+                write(self.cfg, json.dumps({"experimental":{"core-always":10000+offset}}))
+                self.assertFalse(trial("core-always"))
+            self.assertEqual(self.exp("start", "core-always")[0], 0)
+            self.assertTrue(trial("core-always"))
+        with patch("time.time", return_value=13600):
+            self.assertFalse(trial("core-always"))
+            self.assertEqual(self.exp("start", "core-always")[0], 0)
+            self.assertTrue(trial("core-always"))
 
     def test_start_and_stop_change_only_the_trial_list_and_keep_other_config(self):
         write(self.cfg, json.dumps({"hooks": {"rule_router": False}}))
@@ -248,6 +273,30 @@ class DeliveryOutcomes(unittest.TestCase):
             return dict(model="fixture", effort="test", context="fixed", version=side,
                         evidence=key+side, attempts=outcomes, elapsed_ms=elapsed)
         return dict(id=key, task="same", before=result("v1", before, old), after=result("v2", after, new))
+
+    def test_optional_effects_do_not_mask_a_lost_requirement(self):
+        row = self.sample("a", ["pass"], ["pass"])
+        before = dict(corrections=2, self_fixed=False, preserved=True, improved=None)
+        row["before"]["feedback"] = before
+        self.assertEqual(paired([row])[0], 2)
+        row["after"]["feedback"] = dict(before, corrections=0, self_fixed=True, preserved=False, improved=True)
+        code, report, _ = paired([row])
+        self.assertEqual(code, 1)
+        self.assertIn("重复纠正 2 → 0", report)
+        self.assertIn("保留项未达标 1", report)
+        self.assertIn("首次交付达标 1/1 → 0/1", report)
+        self.assertIn("最终目标 达标 0/1", report)
+        self.assertIn("实质改善 未核实 → 1/1", report)
+        self.assertIn("主动修正 0/1 → 1/1", report)
+        self.assertNotIn("耗时中位数", report)
+        row["after"]["feedback"]["preserved"] = True
+        self.assertEqual(paired([row])[0], 0)
+        for key, value in (("corrections", True), ("corrections", -1), ("improved", 1),
+                           ("preserved", "private-value"), ("unknown", False)):
+            changed = dict(row, after=dict(row["after"], feedback=dict(before, **{key:value})))
+            code, report, error = paired([changed])
+            self.assertEqual(code, 2)
+            self.assertNotIn("private-value", report+error)
 
     def test_measured_first_delivery_rework_and_matched_elapsed_time(self):
         pair1 = self.sample("1", ["fail","pass"], ["pass"], 500, 400)

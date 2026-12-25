@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+import time
 from unittest.mock import patch
 
 from test_rulehub import run, HookRunner
@@ -403,7 +404,7 @@ class StopQualityTests(HookRunner, unittest.TestCase):
 
     def run_stop(self, path, success=True, trial=False, final="review notes"):
         config = self.root/"config.json"
-        config.write_text(json.dumps({"experimental":{"craft-excellence":1} if trial else {}}))
+        config.write_text(json.dumps({"experimental":{"craft-excellence":time.time()} if trial else {}}))
         transcript = self.root/"events.jsonl"
         events = [
             {"type":"user", "message":{"content":"edit code"}},

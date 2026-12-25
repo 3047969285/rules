@@ -45,7 +45,7 @@
   },
   "java-09-checklist": {
     "hooks": [
-      "stop_gate: 合并结束检查，按工程核对 Java 或 Mapper XML 改动后的有效构建"
+      "stop_gate: 补充要求保留待验工作，按工程核对最后写入完成后启动的构建"
     ]
   },
   "java-10-config-boundary": {
@@ -147,14 +147,14 @@
   },
   "experiment": {
     "hooks": [
-      "rulehub experiment: 按需试运行，相关检查只记日志，report 汇总触发次数"
+      "rulehub experiment: 按需试运行一小时，到期自动恢复，report 汇总触发次数"
     ],
     "manual": "用真实正反例核实检查效果，按需恢复拦截"
   },
   "rule-maintenance": {
     "hooks": [
-      "rulehub check、audit 和 V4 核对已启用依赖的文件及版本",
-      "rulehub experiment compare 分别对照首次交付与最终结果，核对退步、稳定性、返工和共同达标耗时，人工确认评测证据",
+      "rulehub doctor、check、audit 和 V4 核对已启用依赖的文件及版本",
+      "rulehub experiment compare 分别对照首次交付与最终结果，核对退步、稳定性、返工、成品反馈与共同达标耗时，人工确认评测证据",
       "rulehub add 预览条款、预算及三端变动，完整 Mac 版编译 V4 候选入口，rulehub sync 写入前核对规则源版本"
     ],
     "manual": "核实失败归因、同义冲突、独立评测条件和未参与调优的任务结果"

@@ -65,7 +65,7 @@ class ProfileFlow(unittest.TestCase):
         self.assertNotEqual(run(*self.args, "check")[0], 0)
         self.profile("enable")
         self.profile("check")
-        commands = [["bin/rulehub", *self.args, action] for action in ("check", "audit")]
+        commands = [["bin/rulehub", *self.args, action] for action in ("doctor", "check", "audit")]
         commands.append(["codex-profile/profile.py", "check"])
         env = dict(os.environ, CODEX_HOME=str(self.entry.parent))
         for name in ("game-reference-modeling/scripts/view_records.py", "frontend-design/SKILL.md",
@@ -86,6 +86,16 @@ class ProfileFlow(unittest.TestCase):
             path.write_bytes(data)
         self.profile("check")
         self.assertEqual(audit.skill_issues(self.entry.parent), [])
+
+    def test_diagnostics_agree_on_an_edited_active_entry(self):
+        self.deploy()
+        self.assertEqual(run(*self.args, "doctor")[0], 0)
+        self.entry.write_text(self.entry.read_text() + "changed")
+        for action in ("doctor", "check", "audit"):
+            rc, output, _ = run(*self.args, action)
+            self.assertEqual(rc, 1, action)
+            self.assertIn("入口过期", output)
+            self.assertNotIn(".codex 与规则源一致", output)
 
     def test_frontend_review_is_discoverable_and_optional(self):
         entry = self.deploy()
@@ -174,7 +184,9 @@ class ProfileFlow(unittest.TestCase):
                          "整体得失", "重选方法", "排查同源问题", "按实际职责、行为和影响判断",
                          "依据可核实的结果更新状态", "从目标倒推验收条件和必要依赖", "局部通过不代表整体完成",
                          "改动前后的实质差异", "已完成和进行中的改动", "复查受影响的决定",
-                         "择优整合各版本已验证且兼容的长处"):
+                         "择优整合各版本已验证且兼容的长处",
+                         "延续有效目标、约束和未完成事项", "验证须对应最终状态", "偏离目标就及时纠偏",
+                         "权衡整体得失和长期代价", "优先核实会改变决策的未知项", "用实际反馈校正方法"):
                 self.assertEqual(entry.count(term), 1, term)
 
     def test_every_always_rule_reaches_the_active_entry_once(self):

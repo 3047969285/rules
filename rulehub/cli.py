@@ -6,7 +6,7 @@ import sys
 
 from . import targets as T, preflight, privacy, quality, release, review_run, __version__
 from . import audit, files as managed, enforcers, experiment, export, history, launchd, package, status, task
-from .config import config, read_violations, reviewers, trial_rules
+from .config import TRIAL_TTL, config, read_violations, reviewers, trial_rules
 from .importer import ImportFailed, RuleDraft, plan_import
 from .model import ALWAYS_BUDGET, always_bytes, duplicate_lines, fix_source, load_rules
 
@@ -136,16 +136,7 @@ def cmd_check(args):
     roots, block = plan(args, rules)
     problems = []
     for root, files in roots:
-        problems += [f"{root}: {m}" for m in T.drift(root, files)]
-        problems += [f"{rel}: {m}" for rel, c in files.items() for m in T.validate(rel, c)]
-    if block:
-        problems += T.agents_drift(*block)
-        problems += audit.override_issues(args.home)
-        problems += audit.skill_issues(os.path.dirname(block[0]))
-        generated = next(files for root, files in roots if root == os.path.dirname(block[0]))
-        for rel in generated:
-            if rel.startswith("skills/") and os.path.isfile(os.path.join(os.path.expanduser(args.home), ".agents", rel)):
-                problems.append(f"发现与 Codex 重名的技能 .agents/{rel}，请核对并归档重复来源")
+        problems.extend(audit.target_issues(root, files, block, args.home))
     warning = upstream_warning(args)
     if warning:
         problems.append(warning)
@@ -396,7 +387,7 @@ def cmd_experiment(args):
         raise experiment.ExperimentError("需要指定规则 id")
     elif args.action == "start":
         experiment.start(args.rule, {r.id for r in load(args)[0]})
-        print(f"{args.rule} 开始试运行，相关检查只记日志")
+        print(f"{args.rule} 开始试运行，相关检查只记日志，{TRIAL_TTL // 60} 分钟后自动恢复")
     else:
         experiment.stop(args.rule)
         print(f"{args.rule} 已结束试运行，恢复正常检查")

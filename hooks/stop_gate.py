@@ -124,6 +124,8 @@ class Turn:
         self.returned = set()
         self.sessions, self.polls, self.seen = {}, {}, set()
         self.wrapped, self.cells = {}, {}
+        self.invoked, self.completed = {}, {}
+        self.prior, self.closed = set(), False
 
     def finish(self, uid, block):
         owner, session = self.polls.get(uid, (uid, None))
@@ -150,6 +152,9 @@ class Turn:
         # Claude 未设置 is_error 的工具结果仍可作为测试输出，编译单独要求明确状态。
         if block.get("type") == "tool_result" and self.status.get(owner) is None:
             self.returned.add(owner)
+        if success is True or owner in self.returned:
+            # 用事件顺序处理无时间戳和同一时刻的调用。重复回执不移动首次完成点。
+            self.completed.setdefault(owner, len(self.seen))
         # 同一调用的结束事件与工具回包可能都带完整正文。只有进程轮询才追加分片。
         previous = self.results.get(owner, "")
         if session:
@@ -180,6 +185,7 @@ class Turn:
         if uid in self.seen:
             return
         self.seen.add(uid)
+        self.invoked[uid] = len(self.seen)
         if self.started:
             self.times[uid] = timestamp(entry) or self.started
         if name == "wait" and isinstance(inp.get("cell_id"), str):
@@ -236,11 +242,13 @@ class Turn:
     def confirmed(self):
         """编译单独要求明确成功。其他检查兼容未标 is_error 的 Claude 结果。"""
         succeeded = {uid for uid, ok in self.status.items() if ok or (ok is None and uid in self.returned)}
-        uses = [u for u in self.uses if u["name"] not in EDIT_TOOLS or u["id"] in succeeded]
+        succeeded -= self.prior
+        uses = [u for u in self.uses if u["id"] not in self.prior
+                and (u["name"] not in EDIT_TOOLS or u["id"] in succeeded)]
         return uses, succeeded
 
     def pending(self):
-        required = {}
+        required, finished = {}, {}
         for use in self.uses:
             params = use["input"]
             ok = self.status.get(use["id"])
@@ -248,16 +256,30 @@ class Turn:
                 root = build_project(params.get("command"), params.get("workdir") or os.getcwd(),
                                      self.results.get(use["id"], ""))
                 if root in required:
-                    required[root] = ok is not True
+                    required[root] = ok is not True or self.invoked[use["id"]] <= finished[root]
             elif use["name"] in ("Edit", "Write", "MultiEdit") and ok is not False:
                 path = params.get("file_path")
+                if use["id"] in self.prior and use["id"] not in self.completed:
+                    continue
                 if use.get("patch") and ok is not True:
                     continue
                 if isinstance(path, str) and "\x00" not in path and is_source(path) and in_scope(path):
                     root = project_root(path)
                     if root:
                         required[root] = True
+                        finished[root] = max(finished.get(root, 0), self.completed.get(use["id"], 0))
         return any(required.values())
+
+
+def next_prompt(current, prompt, entry):
+    """只有明确的任务边界清空待验工作。补充消息不继承先前的评审材料。"""
+    if not prompt or current.closed:
+        return Turn(current.cwd, timestamp(entry) or current.started)
+    current.prior.update(current.seen)
+    current.prompt = current.final = ""
+    if not current.started:
+        current.started = timestamp(entry)
+    return current
 
 
 def read_turn(path, cwd, *, review=False):
@@ -274,14 +296,19 @@ def read_turn(path, cwd, *, review=False):
                 current.cwd = item["cwd"]
             prompt = user_prompt(entry, item)
             if prompt is not None:
-                current = Turn(current.cwd, timestamp(entry) or current.started)
+                current = next_prompt(current, prompt, entry)
                 if review:
                     current.prompt = prompt
             elif review and event == "message" and item.get("role") == "assistant" and item.get("phase") != "commentary":
                 current.final = text_of(item.get("content"))
             content = obj(entry.get("message")).get("content")
-            if review and kind == "assistant":
-                current.final = text_of(content).strip() or current.final
+            if event in ("task_complete", "turn_aborted") or (event == "message" and item.get("phase") == "final_answer"):
+                current.closed = True
+            if kind == "assistant":
+                if obj(entry.get("message")).get("stop_reason") == "end_turn":
+                    current.closed = True
+                if review:
+                    current.final = text_of(content).strip() or current.final
             blocks = [item] if kind in ("event_msg","response_item") else content
             for block in blocks if isinstance(blocks,list) else []:
                 if isinstance(block,dict):

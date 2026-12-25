@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -456,6 +457,30 @@ class StopGateTests(HookRunner, unittest.TestCase):
                                          USE("retry", "Bash", command="cd proj && mvn test"), self.result("retry", True)))
         self.assertIn("block", self.gate(self.build, self.edit, self.success))
         self.assertEqual(self.gate(self.edit, self.result("edit", True)), "")
+
+    def test_steering_preserves_unfinished_work_without_carrying_past_a_boundary(self):
+        pending = [U("实现并验证"), self.edit, self.result("edit")]
+        for msg in ("继续", "再核实一下", "更新了要求"):
+            self.assertIn("block", self.gate(*pending, U(msg), U("补充约束")))
+            self.assertEqual(self.gate(*pending, U(msg), self.build, self.success), "")
+        for kind in ("task_started", "task_complete", "turn_aborted"):
+            boundary = {"type":"event_msg", "payload":{"type":kind}}
+            self.assertEqual(self.gate(*pending, boundary, U("新任务")), "")
+        self.assertEqual(self.gate(*pending, self.build, self.success, U("继续")), "")
+        end = SAY("上轮答复")
+        end["message"]["stop_reason"] = "end_turn"
+        self.assertEqual(self.gate(*pending, end, U("另一件事")), "")
+        self.assertIn("block", self.gate(*pending, SAY("进度说明"), U("补充要求")))
+        self.assertIn("block", self.gate(U("修改"), self.edit, U("补充"), self.result("edit")))
+
+    def test_build_must_start_after_the_last_confirmed_write(self):
+        for events in ([self.build, self.success, self.result("edit")],
+                       [self.build, self.result("edit"), self.success]):
+            self.assertIn("block", self.gate(self.edit, *events))
+            retry = USE("retry", "Bash", command="cd proj && mvn compile")
+            self.assertEqual(self.gate(self.edit, *events, retry, self.result("retry")), "")
+        self.assertEqual(self.gate(self.edit, self.result("edit"), self.build, self.success), "")
+        self.assertEqual(self.gate(self.edit, self.build, self.success, self.result("edit", True)), "")
 
     def test_automatic_reminders_do_not_start_a_new_turn(self):
         for text in ("Stop hook feedback", "<system-reminder>提示", "[Request interrupted"):
@@ -1002,7 +1027,7 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         for cmd, expected in (("pytest", "全套通过 3 项"), ("pytest -k fee", "定向通过 3 项")):
             events = [U("验证"), USE("a", "Bash", command=cmd, workdir=self.proj),
                       RES("a", "3 passed"), SAY("272 项测试通过")]
-            self.assertIsNone(self.gate(events, env=env, config={"experimental": {"code-first-facts": 1}}))
+            self.assertIsNone(self.gate(events, env=env, config={"experimental": {"code-first-facts": time.time()}}))
             self.assertIn(expected, T.read(record))
         rows = [json.loads(line) for line in T.read(log).splitlines()]
         self.assertEqual([row["hook"] for row in rows], ["rule_review", "rule_review"])

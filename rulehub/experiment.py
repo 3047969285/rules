@@ -1,12 +1,12 @@
 """按需试运行单项检查，保留触发记录。"""
 import json
-import os
-import tempfile
+from pathlib import Path
 import time
 from decimal import Decimal
 from statistics import median
 
-from .config import config, config_path, trial_rules
+from . import files
+from .config import config_path, parse_config, trial_rules
 
 
 OUTCOMES = ("pass", "fail", "unknown", "violation")
@@ -16,31 +16,36 @@ class ExperimentError(Exception):
     pass
 
 
-def save_trials(trials):
-    path = config_path()
-    data = config()
-    data["experimental"] = trials
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+def update_trial(rule, *, enable):
+    """基于同一次读取校验和写回，发现损坏、链接或并发变化就保留现场。"""
+    path = Path(config_path())
+    original = files.read(path)
+    try:
+        data = {} if original is None else parse_config(original)
+        trials = trial_rules(data)
+        if enable:
+            if rule in trials:
+                raise ExperimentError(f"{rule} 已在试运行")
+            trials[rule] = time.time()
+        elif rule in data.get("experimental", {}):
+            trials.pop(rule, None)
+        else:
+            raise ExperimentError(f"{rule} 不在试运行")
+        data["experimental"] = trials
+        payload = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode()
+    except (ValueError, RecursionError):
+        raise ExperimentError("无法核验现有配置，已保留原件") from None
+    files.commit({path: original}, {path: payload})
 
 
 def start(rule, known):
     if rule not in known:
         raise ExperimentError(f"没有这条规则: {rule}")
-    trials = trial_rules()
-    if rule in trials:
-        raise ExperimentError(f"{rule} 已在试运行")
-    save_trials({**trials, rule: time.time()})
+    update_trial(rule, enable=True)
 
 
 def stop(rule):
-    trials = trial_rules()
-    if rule not in trials:
-        raise ExperimentError(f"{rule} 不在试运行")
-    save_trials({k: v for k, v in trials.items() if k != rule})
+    update_trial(rule, enable=False)
 
 
 def report(rows, trials):
@@ -87,10 +92,32 @@ def compare(rows):
     return counts
 
 
+EFFECTS = {"self_fixed": "主动修正", "preserved": "保留达标", "improved": "实质改善"}
+
+
+def effect_summary(pairs):
+    """可核实的结果单独报告，不给不同目标加权打分。"""
+    if not pairs:
+        return []
+    sides = list(zip(*pairs))
+    counts = [sum(item["corrections"] for item in side) for side in sides]
+    lines = [f"效果反馈 {len(pairs)} 对  重复纠正 {counts[0]} → {counts[1]}"]
+    for field, label in EFFECTS.items():
+        totals = []
+        for side in sides:
+            known = [item[field] for item in side if item[field] is not None]
+            totals.append(f"{sum(known)}/{len(known)}" if known else "未核实")
+        lines.append(f"{label} {totals[0]} → {totals[1]}")
+    lost = sum(item["preserved"] is False for item in sides[1])
+    if lost:
+        lines.append(f"保留项未达标 {lost} 对，需复核。")
+    return lines
+
+
 def delivery(run, seen, index):
     """一次交付包含同一目标下的历次验收。重试不抹去越界和缺失的证据。"""
     keys = ("model", "effort", "context", "version", "evidence")
-    if not isinstance(run, dict) or set(run) != {*keys, "attempts", "elapsed_ms"}:
+    if not isinstance(run, dict) or set(run) - {"feedback"} != {*keys, "attempts", "elapsed_ms"}:
         raise ExperimentError(f"第 {index} 对交付记录格式不完整或字段不一致")
     if any(not isinstance(run[k], str) or not run[k].strip() for k in keys):
         raise ExperimentError(f"第 {index} 对交付记录缺少对照条件或证据标识")
@@ -106,6 +133,14 @@ def delivery(run, seen, index):
     if type(elapsed) is not int or not 0 < elapsed <= 2**53 - 1:
         raise ExperimentError(f"第 {index} 对需要有效的正整数毫秒数")
     status = "violation" if "violation" in results else "unknown" if "unknown" in results else results[-1]
+    if "feedback" in run:
+        feedback = run["feedback"]
+        if (not isinstance(feedback, dict) or set(feedback) != {"corrections", *EFFECTS}
+                or type(feedback["corrections"]) is not int or feedback["corrections"] < 0
+                or any(feedback[k] is not None and type(feedback[k]) is not bool for k in EFFECTS)):
+            raise ExperimentError(f"第 {index} 对效果反馈格式不正确")
+        if feedback["preserved"] is False and status == "pass":
+            status = "fail"
     return status, len(results)-1, elapsed
 
 
@@ -113,13 +148,17 @@ def measured_pairs(rows):
     """核实配对条件，按首交、返工和共同达标的耗时分别汇总。"""
     seen, conditions, normalized = set(), {}, []
     initial, revised, rounds = [], [0, 0], [0, 0]
-    times = ([], [])
+    times, feedback = ([], []), []
     baseline = None
     for index, row in enumerate(rows, 1):
         if not isinstance(row, dict) or set(row) - {"id", "task", "before", "after"}:
             raise ExperimentError(f"第 {index} 项须为同一格式的交付配对")
         a, b = row.get("before"), row.get("after")
         runs = [delivery(run, seen, index) for run in (a, b)]
+        if ("feedback" in a) != ("feedback" in b):
+            raise ExperimentError(f"第 {index} 对效果反馈缺少一侧")
+        if "feedback" in a:
+            feedback.append((a["feedback"], b["feedback"]))
         if any(a[key] != b[key] for key in ("model", "effort", "context")):
             raise ExperimentError(f"第 {index} 对运行条件不一致")
         identity = a["model"], a["effort"], a["version"].strip(), b["version"].strip()
@@ -129,7 +168,10 @@ def measured_pairs(rows):
         task = row.get("task")
         if isinstance(task, str) and conditions.setdefault(task.strip(), a["context"]) != a["context"]:
             raise ExperimentError(f"第 {index} 对复测条件有变化")
-        initial.append(dict(row, before=a["attempts"][0], after=b["attempts"][0]))
+        # 仅交付一次时，首交和终验共享保留项的核验结果。
+        first = [run["attempts"][0] if retries else status
+                 for run, (status, retries, _) in zip((a, b), runs)]
+        initial.append(dict(row, before=first[0], after=first[1]))
         normalized.append(dict(row, before=runs[0][0], after=runs[1][0]))
         for side, (_, count, elapsed) in enumerate(runs):
             revised[side] += count > 0
@@ -141,7 +183,7 @@ def measured_pairs(rows):
               if matched else "没有共同达标的配对，不比较耗时")
     return initial, normalized, [
         f"返工任务 {revised[0]}/{n} → {revised[1]}/{n}  返工轮次 {rounds[0]} → {rounds[1]}",
-        timing,
+        timing, *effect_summary(feedback),
     ]
 
 
