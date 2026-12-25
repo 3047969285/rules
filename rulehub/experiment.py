@@ -49,12 +49,17 @@ def stop(rule):
 
 
 def report(rows, trials):
-    """试运行只统计本次开始后的触发。未触发的试运行也显示。"""
-    counts = dict.fromkeys(trials, 0)
+    """正式、本次试运行与历史试运行分开统计。"""
+    counts = {("试运行", rule): 0 for rule in trials}
     for row in rows:
         rule = row["rule"]
-        if row.get("t", 0) >= trials.get(rule, 0):
-            counts[rule] = counts.get(rule, 0) + 1
+        current = rule in trials and row["t"] >= trials[rule]
+        if row.get("trial"):
+            state = "试运行" if current else "历史试运行"
+        else:
+            state = "正式"
+        key = state, rule
+        counts[key] = counts.get(key, 0) + 1
     return counts
 
 
@@ -99,7 +104,7 @@ def effect_summary(pairs):
     """可核实的结果单独报告，不给不同目标加权打分。"""
     if not pairs:
         return []
-    sides = list(zip(*pairs))
+    sides = list(zip(*pairs))[1:]
     counts = [sum(item["corrections"] for item in side) for side in sides]
     lines = [f"效果反馈 {len(pairs)} 对  重复纠正 {counts[0]} → {counts[1]}"]
     for field, label in EFFECTS.items():
@@ -112,6 +117,22 @@ def effect_summary(pairs):
     if lost:
         lines.append(f"保留项未达标 {lost} 对，需复核。")
     return lines
+
+
+def feedback_regressions(pairs):
+    """逐对比较同一任务。无法确认的变化和主动修正次数不用于裁定退步。"""
+    warnings = []
+    for index, old, new in pairs:
+        reasons = []
+        if new["corrections"] > old["corrections"]:
+            reasons.append("重复纠正增加")
+        if old["improved"] is True and new["improved"] is False:
+            reasons.append("实质改善回退")
+        if new["preserved"] is False:
+            reasons.append("保留项未达标")
+        if reasons:
+            warnings.append(f"第 {index} 对需复核，" + "、".join(reasons))
+    return warnings
 
 
 def delivery(run, seen, index):
@@ -158,7 +179,7 @@ def measured_pairs(rows):
         if ("feedback" in a) != ("feedback" in b):
             raise ExperimentError(f"第 {index} 对效果反馈缺少一侧")
         if "feedback" in a:
-            feedback.append((a["feedback"], b["feedback"]))
+            feedback.append((index, a["feedback"], b["feedback"]))
         if any(a[key] != b[key] for key in ("model", "effort", "context")):
             raise ExperimentError(f"第 {index} 对运行条件不一致")
         identity = a["model"], a["effort"], a["version"].strip(), b["version"].strip()
@@ -181,7 +202,7 @@ def measured_pairs(rows):
     n, matched = len(rows), len(times[0])
     timing = (f"共同达标 {matched} 对  耗时中位数 {median(times[0])} → {median(times[1])} ms"
               if matched else "没有共同达标的配对，不比较耗时")
-    return initial, normalized, [
+    return initial, normalized, feedback_regressions(feedback), [
         f"返工任务 {revised[0]}/{n} → {revised[1]}/{n}  返工轮次 {rounds[0]} → {rounds[1]}",
         timing, *effect_summary(feedback),
     ]
@@ -217,15 +238,15 @@ def stability(rows):
 
 def comparison_report(rows):
     """逐对核对首交和最终结果。简表没有返工证据，只报告最终结果。"""
-    initial, details = [], []
+    initial, details, warnings = [], [], []
     if isinstance(rows, list) and any(isinstance(row, dict) and isinstance(row.get(k), dict)
                                       for row in rows for k in ("before", "after")):
-        initial, rows, details = measured_pairs(rows)
+        initial, rows, warnings, details = measured_pairs(rows)
     counts = compare(rows)
     n = len(rows)
     passed = sum(r["after"] == "pass" for r in rows)
     pending = sum(r["after"] == "unknown" for r in rows)
-    ok = passed == n and not counts["证据不足"]
+    ok = passed == n and not counts["证据不足"] and not warnings
     summary = []
     if initial:
         first = compare(initial)
@@ -244,4 +265,4 @@ def comparison_report(rows):
         "最终对照 " + "  ".join(f"{key} {value}" for key, value in counts.items()),
         "最终稳定性 " + stability(rows),
     ])
-    return ok, "\n".join(summary + details)
+    return ok, "\n".join(summary + warnings + details)

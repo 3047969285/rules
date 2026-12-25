@@ -8,4 +8,4 @@ alwaysApply: false
 仅在调整机器检查时按需使用。用真实的正反例验证误报和漏检，触发次数只供排查。涉及安全保护时须经用户明确授权，并说明暂停的保护与期限。
 
 - `rulehub experiment start <规则id>` 让该项支持试运行的检查只记日志，一小时后自动恢复。其他检查不变。
-- 需要时用 `rulehub experiment report` 看触发次数，确认恢复后用 `rulehub experiment stop <规则id>` 结束试运行。
+- 用 `rulehub experiment report` 分别查看正式和试运行记录。提前结束用 `rulehub experiment stop <规则id>`。

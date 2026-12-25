@@ -109,14 +109,38 @@ def log_violation(hook, rule, detail=""):
         pass
 
 
-def read_violations(days=None):
-    try:
-        with open(violations_path(), encoding="utf-8") as f:
-            rows = [json.loads(l) for l in f if l.strip()]
-    except (OSError, ValueError):
-        return []
+def read_violations(days=None, *, trials=None):
+    """保留有效行并返回坏行数，读取失败单独报错，不回显日志内容。"""
+    from .review_run import parse_evidence
     cutoff = time.time() - days * 86400 if days else 0
-    # 老版本的复核意见和真实触发混存，统计时排除意见，保留原始日志。
-    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("rule"), str)
-            and isinstance(r.get("hook"), str) and r["hook"] != "verdict"
-            and isinstance(r.get("t", 0), (int, float)) and r.get("t", 0) >= cutoff]
+    rows, bad = [], 0
+    trials = trials or {}
+    path = violations_path()
+    try:
+        with open(path, "rb") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                try:
+                    row = parse_evidence(line.decode("utf-8"))
+                    if not isinstance(row, dict):
+                        raise ValueError
+                    if row.get("hook") == "verdict":
+                        continue
+                    stamp = row.get("t")
+                    if (type(stamp) not in (int, float) or not 0 < stamp < 2**53
+                            or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("hook", "rule"))
+                            or type(row.get("trial", False)) is not bool):
+                        raise ValueError
+                except (ValueError, RecursionError):
+                    bad += 1
+                    continue
+                if stamp >= cutoff:
+                    # 旧记录可能没有模式标记，只能用仍可核实的试运行起点补足。
+                    if "trial" not in row and row["rule"] in trials:
+                        row["trial"] = stamp >= trials[row["rule"]]
+                    rows.append(row)
+    except OSError as exc:
+        if not isinstance(exc, FileNotFoundError) or os.path.lexists(path):
+            raise ValueError("无法读取触发日志，统计未完成") from None
+    return rows, bad

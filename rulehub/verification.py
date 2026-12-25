@@ -447,7 +447,7 @@ def test_attempts(command, cwd):
 
 def review_runs(uses, succeeded, results):
     """仅向获授权的复核提供命令及本版结果。按工程和运行器去重，不读取回复。"""
-    names, latest, details = {}, {}, {}
+    names, latest, details, finished = {}, {}, {}, {}
     for use in uses:
         uid, params = use["id"], use["input"]
         if use["name"] != "Bash":
@@ -455,6 +455,9 @@ def review_runs(uses, succeeded, results):
             if use["name"] not in EDIT_TOOLS or uid not in succeeded or not isinstance(path, str) or "\0" in path:
                 continue
             root = project_root(path, tests=True) or os.path.dirname(os.path.realpath(path))
+            # 未知工程的测试无法排除本次写入。其他工程仍可独立验证。
+            for project in (root, None):
+                finished[project] = max(finished.get(project, 0), use.get("completed", 0))
             for key in [k for k in latest if k[0] in (None, root)]:
                 del latest[key]
                 details.pop(key, None)
@@ -464,7 +467,8 @@ def review_runs(uses, succeeded, results):
             key = run.project, run.name
             cases = set()
             count = 0
-            if run.scope != "blocked" and uid in succeeded and matches_project(*key):
+            fresh = not finished.get(run.project) or use.get("invoked", 0) > finished[run.project]
+            if fresh and run.scope != "blocked" and uid in succeeded and matches_project(*key):
                 count = passed_count(run.output_format, results.get(uid, ""),
                                      selected=run.scope == "targeted", identities=cases)
             if run.output_format.endswith("-repeat") and (not cases or cases != details.get(key)):

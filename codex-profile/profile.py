@@ -1,4 +1,5 @@
 """Codex-only profile compiler. Original AGENTS.md, skill files and trust records stay untouched."""
+import hashlib
 import json
 import os
 import re
@@ -172,6 +173,15 @@ def install(action, old, before, result):
         print("Hook 定义未变。启用后，旧会话下次提交时可核对新版本。")
 
 
+def current_notice(sent, version):
+    """只按客户端提供的标识核对本版记录，禁止以其他会话替代。"""
+    session = os.environ.get("CODEX_SESSION_ID") or os.environ.get("CODEX_THREAD_ID")
+    if not session or not session.strip():
+        return "缺少会话标识，无法核实当前会话"
+    key = hashlib.sha256(session.encode()).hexdigest()[:32]
+    return "当前会话有本版提示记录" if sent.get(key) == version else "当前会话未见本版提示记录"
+
+
 def show_status(old, result):
     """只读区分已部署的文件、核对提示和客户端信任。"""
     if old is None:
@@ -190,6 +200,7 @@ def show_status(old, result):
         try:
             version = verified_version(HOME)
             sent = read_versions(HOME/STATE)
+            print(current_notice(sent, version))
             print("用户规则版本", version, "已发出本版核对提示的缓存会话数",
                   sum(stamp == version for stamp in sent.values()), "（不代表模型已读取）")
         except (OSError, ValueError, RecursionError):

@@ -203,11 +203,23 @@ def cmd_stats(args):
     return 0
 
 
+def log_rows(days):
+    trials = trial_rules(config(strict=True))
+    rows, bad = read_violations(days, trials=trials)
+    if bad:
+        print(f"触发日志不完整，{bad} 行无法核实。仅汇总可读记录。", file=sys.stderr)
+    return rows, trials, 2 if bad else 0
+
+
 def cmd_violations(args):
-    rows = read_violations(args.days)
+    records, _, status_code = log_rows(args.days)
+    rows = [r for r in records if not r.get("trial")]
+    if len(records) != len(rows):
+        print(f"另有 {len(records)-len(rows)} 次试运行记录，未计入正式拦截。")
     if not rows:
-        print("还没有违规记录")
-        return 0
+        if not records and not status_code:
+            print("还没有违规记录")
+        return status_code
     try:
         rules, _ = load(args)
         auto, manual, _, _, _ = enforcers.report(rules, enforcers.load(resolve_source(args.source)))
@@ -223,6 +235,8 @@ def cmd_violations(args):
     print("== 按来源")
     for hook, n in sorted(by_hook.items(), key=lambda kv: -kv[1]):
         print(f"  {n:>4}  {hook}")
+    if status_code:
+        return status_code
     upgrade = [r for r in by_rule if r in manual]
     if upgrade:
         print("== 靠自觉却被闸门或复核抓到的规则（优先升级为机器检查）: " + "、".join(upgrade))
@@ -374,15 +388,15 @@ def cmd_experiment(args):
         print(report)
         return 0 if ok else 1
     if args.action == "report":
-        trials = trial_rules()
-        stats = experiment.report(read_violations(args.days), trials)
-        if not stats:
+        rows, trials, status_code = log_rows(args.days)
+        stats = experiment.report(rows, trials)
+        if not stats and not status_code:
             print("还没有记录，也没有规则在试运行")
-            return 0
-        print(f"== 最近 {args.days} 天（试运行规则只统计开始之后）")
-        for rule in sorted(stats, key=lambda key: (key not in trials, -stats[key], key)):
-            state = "试运行" if rule in trials else "正式"
-            print(f"  {state}  {rule}  触发 {stats[rule]}")
+        if stats:
+            print(f"== 最近 {args.days} 天，正式与试运行分开统计")
+            for (state, rule), count in sorted(stats.items()):
+                print(f"  {state}  {rule}  触发 {count}")
+        return status_code
     elif not args.rule:
         raise experiment.ExperimentError("需要指定规则 id")
     elif args.action == "start":

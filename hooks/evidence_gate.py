@@ -35,8 +35,11 @@ def packet(events, uses, succeeded, final):
             kind = "全套" if scope == "full" else "定向"
             number = f" {count} 项" if type(count) is int else ""
             labels[uid] = f" [{kind}通过{number}]"
+    # 上文写入仅用于本地验收和判定时效，不能扩大本次外部复核的材料范围。
+    visible = [u for u in uses if u["id"] not in events.prior]
+    incomplete = events.unverified or len(visible) != len(uses) or len(visible) > 15
+    uses = visible
     ops = []
-    incomplete = events.unverified or len(uses) > 15
     if len(uses) > 15:
         ops.append(f"此前 {len(uses) - 15} 次操作已省略")
     for use in uses[-15:]:
@@ -71,7 +74,7 @@ class Review(NamedTuple):
 def external_review(events, uses, succeeded, final, *, authorized=False):
     if not authorized:
         return Review("skipped", "本轮复核未启用")
-    if not uses or not isinstance(final, str) or not final.strip():
+    if not any(u["id"] not in events.prior for u in uses) or not isinstance(final, str) or not final.strip():
         return Review("skipped", "缺少可复核材料")
     model = reviewers()["claude"]
     summary, incomplete = packet(events, uses, succeeded, final)

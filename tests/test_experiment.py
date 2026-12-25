@@ -168,6 +168,41 @@ class ExperimentCommandTests(Base):
         self.assertEqual(self.exp("start", "core-always")[0], 0)
         self.assertTrue(os.path.exists(self.cfg))
 
+    def test_broken_log_preserves_both_sides_and_reports_partial_results(self):
+        valid = json.dumps(row("core-always")).encode()+b"\n"
+        for bad in (b'{"private-text":', b'\xff', b'{"t":1,"t":2,"rule":"x","hook":"h"}',
+                    b'{"t":true,"rule":"x","hook":"h"}', b'{"t":1e999,"rule":"x","hook":"h"}', b'null'):
+            original = valid+bad+b"\n"+valid
+            with open(self.log, "wb") as f:
+                f.write(original)
+            for action, count in ((("experiment","report"),"触发 2"), (("violations",),"共 2 次")):
+                code, out, err = run("--source", self.src, *action)
+                self.assertNotEqual(code, 0)
+                self.assertIn(count, out)
+                self.assertIn("不完整", out+err)
+                self.assertNotIn("从未触发", out)
+                self.assertNotIn("private-text", out+err)
+            with open(self.log, "rb") as f:
+                self.assertEqual(f.read(), original)
+        write(self.log, "{")
+        self.assertNotIn("还没有",self.exp("report")[1])
+        os.remove(self.log)
+        os.mkdir(self.log)
+        self.assertNotEqual(self.exp("report")[0],0)
+
+    def test_trial_history_is_not_reclassified_as_enforcement(self):
+        start = time.time()-7200
+        write(self.cfg, json.dumps({"experimental":{"core-always":start}}))
+        records = [dict(row("core-always", t=start+1),trial=True), row("core-always")]
+        write(self.log, "".join(json.dumps(r)+"\n" for r in records))
+        code,out,_ = self.exp("report")
+        self.assertEqual(code,0)
+        self.assertIn("历史试运行  core-always  触发 1", out)
+        self.assertIn("正式  core-always  触发 1", out)
+        self.assertIn("共 1 次", run("--source", self.src, "violations")[1])
+        write(self.cfg, '{"experimental":')
+        self.assertNotEqual(self.exp("report")[0],0)
+
     def test_trial_report_counts_real_events_and_keeps_old_log(self):
         self.assertIn("还没有记录", self.exp("report")[1])
         self.exp("start", "core-always")
@@ -180,6 +215,8 @@ class ExperimentCommandTests(Base):
         code, out, _ = self.exp("report")
         self.assertEqual(code, 0)
         self.assertIn("试运行  core-always  触发 1", out)
+        self.assertIn("正式  core-always  触发 1", out)
+        self.assertIn("另有 1 次试运行",run("--source", self.src, "violations")[1])
         self.assertIn("正式  java-scoped  触发 1", out)
         self.assertNotIn("裁决", out)
         self.assertNotIn("精度", out)
@@ -273,6 +310,26 @@ class DeliveryOutcomes(unittest.TestCase):
             return dict(model="fixture", effort="test", context="fixed", version=side,
                         evidence=key+side, attempts=outcomes, elapsed_ms=elapsed)
         return dict(id=key, task="same", before=result("v1", before, old), after=result("v2", after, new))
+
+    def test_opposite_feedback_must_not_cancel_out(self):
+        left,right = (self.sample(k, ["pass"], ["pass"]) for k in ("a","b"))
+        for sample, old in ((left, True),(right, False)):
+            for side, value in (("before",old),("after",not old)):
+                sample[side]["feedback"] = dict(corrections=0 if value else 2, self_fixed=None,
+                                                preserved=True, improved=value)
+        for rows in ([left,right],[right,left]):
+            code, report, _ = paired(rows)
+            self.assertEqual(code,1)
+            self.assertIn(f"第 {rows.index(left)+1} 对需复核",report)
+            self.assertIn("重复纠正增加",report)
+            self.assertIn("实质改善回退",report)
+            self.assertIn("最终目标 达标 2/2",report)
+        left["after"]["feedback"]["improved"]=None
+        self.assertEqual(paired([left])[0],1)
+        left["after"]["feedback"]["corrections"]=0
+        code, report, _ = paired([left])
+        self.assertEqual(code,0)
+        self.assertNotIn("需复核",report)
 
     def test_optional_effects_do_not_mask_a_lost_requirement(self):
         row = self.sample("a", ["pass"], ["pass"])

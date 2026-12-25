@@ -242,10 +242,16 @@ class Turn:
     def confirmed(self):
         """编译单独要求明确成功。其他检查兼容未标 is_error 的 Claude 结果。"""
         succeeded = {uid for uid, ok in self.status.items() if ok or (ok is None and uid in self.returned)}
-        succeeded -= self.prior
-        uses = [u for u in self.uses if u["id"] not in self.prior
-                and (u["name"] not in EDIT_TOOLS or u["id"] in succeeded)]
-        return uses, succeeded
+        uses = []
+        for use in self.uses:
+            uid = use["id"]
+            if use["name"] in EDIT_TOOLS:
+                # 补充要求不解除本地验收责任。磁盘补录的写入已按时间合并。
+                if uid in succeeded:
+                    uses.append(dict(use, completed=self.completed.get(uid, 0)))
+            elif uid not in self.prior:
+                uses.append(dict(use, invoked=self.invoked.get(uid, 0)))
+        return uses, succeeded.intersection(u["id"] for u in uses)
 
     def pending(self):
         required, finished = {}, {}

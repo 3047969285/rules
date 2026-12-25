@@ -1019,6 +1019,17 @@ class EvidenceGateTests(HookRunner, unittest.TestCase):
         self.assertIn("结尾标记", seen)
         self.assertIn("中间省略", seen)
 
+    def test_supplement_does_not_export_prior_edit_paths(self):
+        record = os.path.join(self.tmp.name, "packet")
+        env = self.stub('{"violations":[]}', record)
+        old = [U("prior-private-phrase"), USE("s", "Edit", file_path=self.code), RES("s"), U("supplement")]
+        self.gate(old + [SAY("confirmed")], env=env)
+        self.assertFalse(os.path.exists(record))
+        output = self.gate(old + [USE("read","Read",file_path=self.code), RES("read"), SAY("confirmed")], env=env)
+        self.assertNotIn(self.code,T.read(record))
+        self.assertNotIn("prior-private-phrase",T.read(record))
+        self.assertIn("证据不足",output["systemMessage"])
+
     def test_review_marks_only_real_runs_and_logs_trials_without_prompting(self):
         log = os.path.join(self.tmp.name, "v.jsonl")
         record = os.path.join(self.tmp.name, "seen.txt")

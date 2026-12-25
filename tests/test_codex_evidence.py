@@ -162,6 +162,18 @@ class PythonEvidence(EvidenceFixture, unittest.TestCase):
 
 
 class CodexEvidence(EvidenceFixture, unittest.TestCase):
+    def test_concurrent_test_cannot_certify_a_later_write_receipt(self):
+        write, done = edit("e", "model.py")
+        launch, passed = self.good
+        retry = [shell("r"), result("r", dict(exit_code=0, output=SUMMARY))]
+        for events in ([write, launch, passed, done], [write, launch, done, passed],
+                       [write, {"type":"user", "message":{"content":"继续"}}, launch, done, passed]):
+            self.check(events, 0)
+            self.check(events + retry)
+        self.check([write, done, launch, passed, done])
+        elsewhere, complete = edit("elsewhere", "other project/model.py")
+        self.check([elsewhere, launch, complete, passed])
+
     def test_local_check_skips_the_reply_entirely(self):
         text = "主工程测试通过了。"
         events = [row("message", "m", role="assistant", content=[dict(type="output_text", text=text)])]

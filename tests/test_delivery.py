@@ -417,6 +417,23 @@ class StopQualityTests(HookRunner, unittest.TestCase):
         payload = {"hook_event_name":"Stop","cwd":str(self.cwd),"transcript_path":str(transcript)}
         return self.call("evidence_gate.py", payload, str(config), {"RULEHUB_VIOLATIONS":str(self.root/"log")})
 
+    def test_supplement_keeps_confirmed_quality_scope_until_boundary(self):
+        edit = {"type":"assistant", "message":{"content":[{"type":"tool_use", "id":"e", "name":"Edit",
+                                                            "input":{"file_path":str(self.path)}}]}}
+        done = {"type":"user", "message":{"content":[{"type":"tool_result","tool_use_id":"e",
+                                                       "content":"ok","is_error":False}]}}
+        steer = {"type":"user","message":{"content":"补充要求"}}
+        end = {"type":"event_msg","payload":{"type":"task_complete"}}
+        transcript = self.root/"turn.jsonl"
+        def check(events):
+            transcript.write_text("\n".join(map(json.dumps, events)))
+            return self.call("evidence_gate.py", {"cwd":str(self.cwd),"transcript_path":str(transcript)},
+                             extra_env={"RULEHUB_VIOLATIONS":str(self.root/"v")})
+        for events in ([edit, done, steer], [edit, steer, done, steer]):
+            self.assertIn("block", check(events))
+            self.assertEqual(check([*events, end, steer]), "")
+        self.assertEqual(check([edit, steer]), "")
+
     def test_source_check_needs_no_reply_and_never_requests_verdict(self):
         for final in ("", "已完成", "测试通过只是一句举例。"):
             reply = json.loads(self.run_stop(self.path, final=final))

@@ -48,6 +48,23 @@ class ProfileFixture(unittest.TestCase):
 
 
 class SessionRefresh(ProfileFixture):
+    def test_notice_is_scoped_to_the_current_session_and_version(self):
+        self.call("deploy")
+        session = "private-session-fixture"
+        self.env.pop("CODEX_THREAD_ID", None)
+        self.env["CODEX_SESSION_ID"] = session
+        self.submit("start", session_id="someone-else")
+        self.assertIn("当前会话未见本版提示记录", self.call("status"))
+        self.submit("start", session_id=session)
+        report = self.call("status")
+        self.assertIn("当前会话有本版提示记录", report)
+        self.assertNotIn(session, report)
+        self.base.write_bytes(self.base.read_bytes()+b"\nnew-version")
+        self.call("deploy")
+        self.assertIn("当前会话未见本版提示记录", self.call("status"))
+        self.env.pop("CODEX_SESSION_ID")
+        self.assertIn("缺少会话标识", self.call("status"))
+
     def test_notice_per_session_per_version_and_rollback(self):
         self.call("deploy")
         first = self.dest.read_bytes()
