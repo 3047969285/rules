@@ -99,8 +99,8 @@ class ProfileFlow(unittest.TestCase):
 
     def test_frontend_review_is_discoverable_and_optional(self):
         entry = self.deploy()
-        self.assertEqual(entry.count("rs-frontend-ui"), 1)
-        self.assertIn("frontend-design", entry)
+        self.assertNotIn("rs-frontend-ui", entry)
+        self.assertNotIn("frontend-design", entry)
         skill = self.entry.parent / "skills/rs-frontend-ui/SKILL.md"
         self.assertIn("frontend-design", skill.read_text())
         self.assertNotIn("# 前端界面设计与验收", entry)
@@ -112,8 +112,8 @@ class ProfileFlow(unittest.TestCase):
     def test_game_continuation_survives_compaction_and_missing_skill_is_detected(self):
         entry = self.deploy()
         routes = [line for line in entry.splitlines() if "rs-game-design" in line]
-        self.assertEqual(len(routes), 1)
-        self.assertIn("game-reference-modeling", routes[0])
+        self.assertEqual(len(routes), 0)
+        self.assertIn("game-reference-modeling", (self.entry.parent / "skills/rs-game-design/SKILL.md").read_text())
         skill = self.entry.parent / "skills/rs-game-design/SKILL.md"
         self.assertTrue(skill.is_file())
         skill.unlink()
@@ -167,8 +167,10 @@ class ProfileFlow(unittest.TestCase):
     def test_tuning_scope_and_reuse_reach_the_compact_entry(self):
         body = self.deploy()
         self.assertIn("共用实现和默认值", body)
-        self.assertIn("定向测试", body)
-        self.assertIn("其余改动跑已有全套", body)
+        detail = (self.entry.parent/"skills/rs-quality-gate-advisor/SKILL.md").read_text()
+        self.assertNotIn("定向测试", body)
+        for term in ("定向测试", "关联回归", "全套", "失败不得缩小范围", "专项强制验证优先"):
+            self.assertIn(term, detail)
         self.assertNotIn("非 Java 改动跑已有全套测试", body)
 
     def test_principles_are_present_once_in_each_global_entry(self):
@@ -274,6 +276,23 @@ class ProfileFlow(unittest.TestCase):
         body = self.deploy()
         for name in names:
             self.assertEqual(body.count("验收标记-" + name), 1, name)
+
+    def test_java_inventory_is_one_entry_with_individually_checked_chapters(self):
+        self.deploy()
+        directory = self.entry.parent/"skills"
+        self.assertEqual(list(directory.glob("rs-java-*/SKILL.md")),
+                         [directory/"rs-java-12-pipeline/SKILL.md"])
+        pipeline = (directory/"rs-java-12-pipeline/SKILL.md").read_text()
+        chapters = list((directory/"rs-java-12-pipeline/references").glob("*.md"))
+        self.assertEqual(len(chapters), 11)
+        for p in chapters:
+            self.assertEqual(pipeline.count("references/" + p.name), 1)
+            self.assertIn(next(self.src.rglob(p.stem[3:] + ".mdc")).read_text().split("---",2)[2].strip(),
+                          p.read_text())
+        chapters[0].write_text("personal edit")
+        self.assertNotEqual(run(*self.args, "audit")[0], 0)
+        self.assertNotEqual(run(*self.args, "sync")[0], 0)
+        self.assertEqual(chapters[0].read_text(), "personal edit")
 
     def test_missing_required_java_skill_fails_before_apply(self):
         path = next(self.src.rglob("java-05-code-style.mdc"))

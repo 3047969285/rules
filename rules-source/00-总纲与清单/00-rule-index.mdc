@@ -10,7 +10,7 @@ alwaysApply: false
 ## 来源与入口
 
 - macOS 由 rulehub 读取规则源，默认先查 iCloud 文稿中的规则体系。修改原文，运行 rulehub check。六个离线包用 rulehub package <规则源外目录> 生成。
-- Codex 使用主目录 AGENTS.md，启用 V4 时查 AGENTS.override.md。按会话技能清单读 `$CODEX_HOME/skills/rs-<标识>/SKILL.md`。项目指令从工程根目录逐层读取。Claude 和 Cursor 的入口、Hook 独立核验。
+- Codex 使用主目录 AGENTS.md，启用 V4 时查 AGENTS.override.md。按技能清单选读主入口。Java 由 rs-java-12-pipeline 引用其余章节，沿相对路径选读。项目指令从工程根目录逐层读取。Claude 和 Cursor 的入口、Hook 独立核验。
 - Windows 从 codex-personal-rules 的 rules 目录安装，desktop-mirror 供阅读。后台同步仅适用于已配置的 Windows 任务。公开仓库只放脱敏通用内容。
 
 ## 按任务定位

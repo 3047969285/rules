@@ -1,5 +1,6 @@
 """Verify version recognition and offline trust diagnostics without changing the live profile."""
 import tempfile
+import shutil
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -29,11 +30,10 @@ class Health(unittest.TestCase):
         return health.diagnose(self.home,self.files[self.hooks])
 
     def test_body_drift_without_renaming(self):
-        import shutil
-        from profile import HOME
-        for src in (HOME/'skills').glob('rs-*/SKILL.md'):
-            dest = self.home/'skills'/src.parent.name/'SKILL.md'
-            dest.parent.mkdir(parents=True)
+        from profile import HOME, targets
+        for src in targets.codex_inventory(HOME).values():
+            dest = self.home/src.relative_to(HOME)
+            dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src,dest)
         self.assertEqual(health.rule_changes(self.home),[])
         original = self.home/'skills'/'rs-java-12-pipeline'/'SKILL.md'
@@ -130,6 +130,7 @@ class Health(unittest.TestCase):
         with self.assertRaises(ValueError):
             lifecycle.active_router(self.home)
 
+    @unittest.skipUnless(shutil.which("codex"), "需要本机 Codex CLI")
     def test_real_cli_fingerprint_is_repeatable(self):
         before = self.config.read_bytes()
         first = health.fingerprint(self.files[self.hooks])
@@ -151,6 +152,7 @@ class Health(unittest.TestCase):
         self.assertIn("实际会话调用尚未验证", result)
         self.assertEqual(self.config.read_bytes(),before)
 
+    @unittest.skipUnless(shutil.which("codex"), "需要本机 Codex CLI")
     def test_probe_both_modes_does_not_copy_or_edit_client_state(self):
         original = self.config.read_bytes()
         for explicit in (False,True):

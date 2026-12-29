@@ -120,7 +120,8 @@ def rule_changes(home):
     """Report drift without rewriting original skills or silently refreshing the baseline."""
     from lifecycle import digest
     baseline = json.loads(Path(__file__).with_name('rules-baseline.json').read_text())
-    current = {p.parent.name:digest(p.read_bytes()) for p in (home/'skills').glob('rs-*/SKILL.md')}
+    from rulehub.targets import codex_inventory
+    current = {name: digest(p.read_bytes()) for name,p in codex_inventory(home).items()}
     changes = {
         '新增': current.keys() - baseline.keys(),
         '缺失': baseline.keys() - current.keys(),

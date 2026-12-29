@@ -181,6 +181,29 @@ def recent_records(home, session, name):
     return reversed(raw.splitlines())
 
 
+def native_instructions(content):
+    """只接受完整的首块指令及可选的环境块。附件、冲突和普通用户文字不作加载凭据。"""
+    if not isinstance(content, list) or len(content) not in (1, 2):
+        return None
+    for block in content:
+        if (not isinstance(block, dict) or block.get("type") != "input_text"
+                or not isinstance(block.get("text"), str)):
+            return None
+    if len(content) == 2:
+        env = content[1]["text"].strip()
+        if not (env.startswith("<environment_context>") and env.endswith("</environment_context>")
+                and env.count("<environment_context>") == env.count("</environment_context>") == 1
+                and "codex-profile-v4 " not in env and "<INSTRUCTIONS>" not in env):
+            return None
+    text = content[0]["text"]
+    header, sep, instructions = text.partition("\n<INSTRUCTIONS>\n")
+    if not sep or not re.fullmatch(r"# AGENTS\.md instructions(?: for [^\n]+)?\n?", header):
+        return None
+    if not instructions.endswith("\n</INSTRUCTIONS>") or instructions.count("<!-- codex-profile-v4 ") != 1:
+        return None
+    return instructions
+
+
 def context_state(home, session, path, version, previous):
     """核对当前入口、旧版或失效边界。旧版缓存不能跨越压缩和回退。"""
     try:
@@ -199,16 +222,8 @@ def context_state(home, session, path, version, previous):
                 continue
             if payload.get("type") != "message" or payload.get("role") != "user":
                 continue
-            content = payload.get("content")
-            if not isinstance(content,list) or len(content) != 1 or content[0].get("type") != "input_text":
-                return "unknown"
-            text = content[0].get("text")
-            if not isinstance(text,str):
-                return "unknown"
-            header, sep, instructions = text.partition("\n<INSTRUCTIONS>\n")
-            if not sep or not re.fullmatch(r"# AGENTS\.md instructions(?: for [^\n]+)?\n?",header):
-                return "unknown"
-            if not instructions.endswith("\n</INSTRUCTIONS>"):
+            instructions = native_instructions(payload.get("content"))
+            if not instructions:
                 return "unknown"
             entry = (home/"AGENTS.override.md").read_text().strip()
             if ("\n"+entry+"\n") in ("\n"+instructions) and verified_version(home) == version:

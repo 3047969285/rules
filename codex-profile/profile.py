@@ -9,7 +9,7 @@ from lifecycle import V4_DRIVER, active_router, apply, digest, locked, read, rou
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from rulehub import audit
+from rulehub import audit, targets, files
 HOME = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex").expanduser().absolute()
 BASE = HOME/"AGENTS.md"
 OUT = HOME/"AGENTS.override.md"
@@ -53,8 +53,7 @@ def compose(block, names, personal=()):
     # 仅去掉个人区已有的同文核心条款。保密、代码规范及其他分册均保留原文。
     core = "\n".join(line for line in sections.pop("00-core-digest").splitlines()
                      if not (line.startswith("- ") and line in personal))
-    parts = [core, (HERE/"core.md").read_text().strip(), *sections.values(),
-             (HERE/"java.md").read_text().strip()]
+    parts = [core, (HERE/"core.md").read_text().strip(), *sections.values()]
     extensions = [n for n in names if n.startswith("rs-java-") and n not in required]
     if extensions:
         parts.append("Java 扩展分册按触发条件读取 " + "、".join(extensions))
@@ -71,7 +70,7 @@ def build(data, reviewed=None, baseline=None, skills=None):
     if not isinstance(baseline, dict) or len(names) != len(baseline) or set(names) != set(baseline):
         raise ValueError("原始规则目录与审核清单不一致")
     for name in names:
-        content = skills.get(name) if skills is not None else read(HOME/"skills"/name/"SKILL.md")
+        content = skills.get(name) if skills is not None else read(files.child(HOME, targets.codex_path(name)))
         if not content or digest(content) != baseline[name]:
             raise ValueError("分册缺失或与审核版本不一致，请用同版 rule-hub 同步后再试 "+name)
     personal = (prefix + "\n" + suffix).replace("；", "。").splitlines()
@@ -121,7 +120,8 @@ def review(accept=""):
     """预览候选摘要。只在复核后提供同一摘要时更新基线，不批准 Hook。"""
     base = BASE.read_bytes()
     _, block, _ = managed(base.decode())
-    skills = {p.parent.name: read(p) for p in (HOME/"skills").glob("rs-*/SKILL.md")}
+    inventory = targets.codex_inventory(HOME)
+    skills = {name: read(p) for name,p in inventory.items()}
     baseline = {k: digest(v) for k, v in sorted(skills.items())}
     reviewed = digest(block.encode())
     result = build(base, reviewed, baseline, skills)
@@ -129,7 +129,7 @@ def review(accept=""):
                HERE/"rules-baseline.json": (json.dumps(baseline,indent=2,ensure_ascii=False)+"\n").encode()}
     before = {p: read(p) for p in desired}
     before[BASE] = base
-    before.update({HOME/"skills"/k/"SKILL.md":v for k,v in skills.items()})
+    before.update({inventory[k]: v for k,v in skills.items()})
     token = digest(result + b"".join(desired.values()))
     from health import rule_changes
     print("候选分册",len(skills),"入口字节数",len(result))
@@ -281,5 +281,5 @@ if __name__=="__main__":
             locked(HOME,lambda:run(action))
         else:
             run(action)
-    except (OSError,ValueError) as err:
+    except (OSError,ValueError,files.Conflict) as err:
         sys.exit(str(err))

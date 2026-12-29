@@ -1,16 +1,23 @@
 import tempfile,subprocess,os,hashlib,sys
-from profile import build, required_java
+from profile import build, required_java, targets, audit, files
+import shutil
 from pathlib import Path
 here=Path(__file__).resolve().parent
 root=Path(os.environ.get('CODEX_HOME') or Path.home()/'.codex').expanduser().absolute()
 def snapshot():
-    return {p:hashlib.sha256(p.read_bytes()).hexdigest() for p in [root/'AGENTS.md',*sorted(root.glob('skills/rs-*/SKILL.md'))]}
+    chosen = [root/'AGENTS.md',*targets.codex_inventory(root).values()]
+    for name, paths in audit.SKILL_FILES.items():
+        if os.path.lexists(root/'skills'/name):
+            chosen.extend(files.child(root, 'skills/'+name+'/'+rel) for rel in paths)
+    return {p:hashlib.sha256(p.read_bytes()).hexdigest() for p in chosen}
 before=snapshot()
 with tempfile.TemporaryDirectory() as tmp:
     d=Path(tmp)
     base=d/'AGENTS.md'
-    base.write_bytes((root/'AGENTS.md').read_bytes())
-    (d/'skills').symlink_to(root/'skills')
+    for p in before:
+        copy=d/p.relative_to(root)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(p,copy)
     out=d/'AGENTS.override.md'
     def call(enable=True,ok=True):
         r=subprocess.run([sys.executable,'-B',str(here/'profile.py'),'deploy' if enable else 'restore'],
@@ -22,9 +29,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert header==f"<!-- codex-profile-v4 {hashlib.sha256(body).hexdigest()} {hashlib.sha256(base.read_bytes()).hexdigest()} -->".encode()
     assert b'<!-- rulehub:begin -->' not in body
     assert out.read_bytes() == build(base.read_bytes())
-    assert all(term in body.decode() for term in ("java-12-pipeline", "09-checklist", "最多 60 行"))
+    assert "quality-gate-advisor" in body.decode() and "最多 60 行" not in body.decode()
+    pipeline = (root/targets.codex_path(targets.PIPELINE)).read_text()
+    assert "09-checklist" in pipeline and "编译成功" in pipeline
     for name in required_java():
-        assert (root/"skills"/name/"SKILL.md").read_bytes().strip(), name
+        assert (root/targets.codex_path(name)).read_bytes().strip(), name
     call(False); call(False)
     assert not (d/'hooks.json').exists() and not any(d.glob('local-codex-router-*.py'))
     assert not out.exists() and len(list(d.glob('ruleprofile-backup-*/AGENTS.override.md')))==1

@@ -74,6 +74,14 @@ CODEX_HOME="$sandbox/.codex" ./codex-profile/验收Codex规则.command
 - `rulehub package <输出目录>` 生成 Mac、Windows 两个平台各三套规则包。输出目录须在规则源之外，支持 `--check` 和 `--dry-run`。Windows 个人仓库另有 PowerShell 同步入口。
 - 个人非工作项目通过规定验证和保密检查后，按用户授权只推送本次变更，核对远端后再清理已确认被替代的旧件。工作项目不自动推送。此约定用于任务交付，不会遍历或发布其他仓库。
 
+### 首轮上下文
+
+Codex 将 Java 分册收在一个入口下，沿相对路径按需读取，各册仍单独校验。已核对完整常驻入口时跳过重复补发。验证受管入口和可选环境块，证据不全时保留补发。
+
+本机运行 `python3 -B codex-profile/context_audit.py` 可抽查与当前入口一致的桌面首轮记录。只输出样本数、全文重复次数、实记输入中位数及各可识别片段的字节中位数。缺少记录时不推断效果。字节数不能直接折算账单。改动前后按同类任务比较输入、首次交付与最终验收，另查专项能力和旧会话续接。
+
+代码设计复核可用 `rulehub quality --review-length --changed 文件` 单列超长提示。既有提交、发布和项目强制检查保持严格。
+
 ## 维护规则原文
 
 `rules-source/` 是公开分发副本。维护者先修改本机规则源，再从仓库根目录运行 `rulehub export rules-source --extra ~/.claude/rules/personal-rules.md --extra ~/.claude/rule-system/USER-RULES-NO-FIGHT-PASTE.txt`。项目别名只在本机 `export_renames` 配置。发布前还需人工检查项目材料、个人信息和提交范围。

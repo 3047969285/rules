@@ -11,6 +11,7 @@ import shlex
 
 import lifecycle
 import codex_router
+import context_audit
 from concurrent.futures import ThreadPoolExecutor
 import profile as compiler
 
@@ -25,9 +26,9 @@ class ProfileFixture(unittest.TestCase):
         self.base=self.home/"AGENTS.md"
         shutil.copyfile(compiler.BASE,self.base)
         for name in json.loads((compiler.HERE/"rules-baseline.json").read_bytes()):
-            source = compiler.HOME/"skills"/name/"SKILL.md"
-            dest = self.home/"skills"/name/"SKILL.md"
-            dest.parent.mkdir(parents=True)
+            source = compiler.HOME/compiler.targets.codex_path(name)
+            dest = self.home/compiler.targets.codex_path(name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)
         self.env=dict(os.environ,CODEX_HOME=str(self.home))
 
@@ -65,6 +66,45 @@ class NativeReceipt(ProfileFixture):
         text="# AGENTS.md instructions\n\n<INSTRUCTIONS>\n"+(body or self.body)+"\n</INSTRUCTIONS>"
         return json.dumps(dict(type="response_item",payload=dict(type="message",role=role,
             content=[dict(type="input_text",text=text)])),ensure_ascii=False)+"\n"
+
+    def test_desktop_multi_block_matches_only_full_native_entry(self):
+        row = json.loads(self.native())
+        blocks = row["payload"]["content"]
+        env = dict(type="input_text", text="<environment_context>\n<cwd>/sample</cwd>\n</environment_context>")
+        blocks.append(env)
+        self.path.write_text(json.dumps(row, ensure_ascii=False)+"\n")
+        self.assertEqual("", self.submit("ask", **self.meta))
+        self.assertEqual("", self.submit("", "SessionStart", source="resume", **self.meta))
+        for invalid in (blocks[::-1], blocks*2, blocks[:1]+[None], [*blocks[:1], blocks[0]],
+                        [*blocks[:1], dict(env, type="input_image")], [*blocks[:1], dict(env, text="plain")],
+                        [*blocks[:1], dict(env, text="<environment_context>")],
+                        [dict(blocks[0], text=blocks[0]["text"].replace("## 判断原则","stale")), env]):
+            row["payload"]["content"] = invalid
+            self.path.write_text(json.dumps(row, ensure_ascii=False)+"\n")
+            self.assertIn("## 判断原则", self.submit("", "SessionStart", source="resume", **self.meta))
+
+    def test_only_report_aggregate_usage_for_matching_first_turn(self):
+        def line(kind, **data):
+            return json.dumps(dict(type=kind, payload=data))+"\n"
+        meta = line("session_meta", originator="Codex Desktop")
+        usage = line("token_usage_record", usage={"input_tokens":9000})
+        note = line("response_item", type="message", role="developer", content=[
+            dict(text="用户全局偏好 codex-profile-v4 "+codex_router.verified_entry(self.home)[1]),
+            dict(text="<skills_instructions>\n- rs-a\n- other\n</skills_instructions>"),
+            dict(text="<tools>abc</tools>")])
+        raw = meta+self.native()+note+usage
+        self.path.write_text(raw+usage)
+        report = context_audit.report(self.home,10)
+        self.assertEqual((report["samples"],report["duplicates"]), (1,1))
+        self.assertEqual(report["median"]["input_tokens"],9000)
+        self.assertEqual(report["median"]["tools_bytes"],3)
+        self.assertEqual(report["median"]["rules_bytes"],6)
+        self.assertNotIn("用户全局偏好",str(report))
+        self.assertEqual(self.path.read_text(),raw+usage)
+        for invalid in (raw.replace("## 判断原则","stale"), raw[:-4], raw.replace("Codex Desktop","cli"),
+                        meta+self.native()+line("event_msg",type="task_complete")+usage):
+            self.path.write_text(invalid)
+            self.assertEqual(context_audit.report(self.home,10), {"samples":0})
 
     def test_client_load_then_submit_keeps_one_copy(self):
         self.path.write_text(self.native()+json.dumps(dict(type="turn_context"))+"\n")
@@ -226,7 +266,7 @@ class SessionRefresh(ProfileFixture):
         self.assertLessEqual(len(first.encode()),codex_router.MAX_CONTEXT)
         template = self.home/"edited"
         template.mkdir()
-        for name in ("core.md","java.md","rules-baseline.json","reviewed.sha256"):
+        for name in ("core.md","rules-baseline.json","reviewed.sha256"):
             shutil.copyfile(compiler.HERE/name,template/name)
         (template/"core.md").write_text("新验收要求保持前后状态一致。")
         with patch.multiple(compiler,HOME=self.home,HERE=template,BASE=self.base,OUT=self.dest):
@@ -462,7 +502,7 @@ class Installation(ProfileFixture):
         copy = self.home / "compiler"
         copy.mkdir()
         shutil.copytree(compiler.HERE.parent/"rulehub", self.home/"rulehub")
-        for name in ("profile.py", "lifecycle.py", "health.py", "core.md", "java.md",
+        for name in ("profile.py", "lifecycle.py", "health.py", "core.md",
                      "rules-baseline.json", "reviewed.sha256"):
             shutil.copyfile(compiler.HERE/name, copy/name)
         def review(*args):
@@ -492,10 +532,10 @@ class Installation(ProfileFixture):
         self.call("deploy")
         policy = self.base.read_text().split("## 代码规范\n", 1)[1].split("\n## ", 1)[0].strip()
         detail = (self.home/"skills/rs-quality-gate-advisor/SKILL.md").read_text()
-        self.assertIn("最多 60 行", policy)
+        self.assertNotIn("60 行", policy)
         self.assertIn("quality-gate-advisor", policy)
         self.assertEqual(self.dest.read_text().count(policy), 1)
-        for clause in ("30～40 行作参考", "60 行以内能写清楚就不要拆",
+        for clause in ("60 行是复核提示", "严格验收不加 --review-length",
                        "形参或调用实参分行写按 1 行算", "禁止把只用一次的一两行"):
             self.assertIn(clause, detail)
             self.assertNotIn(clause, self.dest.read_text())

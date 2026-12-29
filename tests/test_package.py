@@ -112,7 +112,7 @@ class PackageTests(Base):
                 entry = ("codex/AGENTS.rulehub.md", f"Claude/rules/{name}.md",
                          "cursor/rulehub/user-rules-paste.txt")
                 skill = f"skills/{name}/SKILL.md"
-                detail = (f"codex/{skill}", f"Claude/{skill}" if rule.kind == "ondemand" else entry[1],
+                detail = ("codex/" + targets.codex_path(name), f"Claude/{skill}" if rule.kind == "ondemand" else entry[1],
                           f"cursor/rules/{name}.mdc")
                 with self.subTest(platform=platform, rule=rule.id):
                     for path in entry if rule.always else detail:
@@ -142,10 +142,13 @@ class PackageTests(Base):
             for client, (entry, detail) in routes.items():
                 with self.subTest(platform=platform, client=client):
                     guide = self.read(platform, client, entry)
-                    self.assertIn("rs-game-design", guide)
+                    index = ("rules/rs-00-rule-index.mdc" if client == "cursor" else
+                             "skills/rs-00-rule-index/SKILL.md")
+                    self.assertIn("00-rule-index", guide)
+                    self.assertIn("game-design", self.read(platform, client, index))
                     self.assertNotIn("开放式创作默认大改", games[0].body)
                     self.assertNotIn("可以推倒重写", games[0].body)
-                    self.assertIn("game-reference-modeling", guide)
+                    self.assertIn("game-reference-modeling", self.read(platform, client, detail))
                     self.assertIn("同角度渲染", games[0].body)
                     self.assertIn("相同零件共享网格", games[0].body)
                     self.assertIn("空场景重导", games[0].body)

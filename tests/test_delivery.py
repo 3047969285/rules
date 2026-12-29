@@ -16,6 +16,17 @@ from rulehub import frontend
 
 
 class CodeRules(unittest.TestCase):
+    def test_length_review_does_not_mute_other_findings_or_change_default(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"sample.py"
+            path.write_text("def example():\n" + "    print(1)\n"*60)
+            rc, output, _ = run("quality", "--review-length", str(path))
+            self.assertEqual(rc, 0)
+            self.assertIn("需说明内聚性", output)
+            self.assertEqual(run("quality", str(path))[0], 1)
+            path.write_text("def invalid(:")
+            self.assertNotEqual(run("quality", "--review-length", str(path))[0], 0)
+
     def test_anonymous_method_and_python_lambda_limits(self):
         for n in (60, 61):
             java = ("class A {\n private final Runnable task = new Runnable() {\n"

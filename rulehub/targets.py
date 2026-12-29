@@ -16,7 +16,10 @@ BEGIN, END = "<!-- rulehub:begin -->", "<!-- rulehub:end -->"
 MANIFEST = ".rulehub-manifest.json"
 BLOCK_KEY = "AGENTS.md#rulehub"
 BLOCK = BEGIN + "\n{}\n" + END
-OWNED = re.compile(r"rules/rs-[a-z0-9-]+\.mdc?|skills/rs-[a-z0-9-]+/SKILL\.md|"
+PIPELINE = "rs-java-12-pipeline"
+CHAPTER = r"rs-java-(?:0[1-9]|1[01])-[a-z0-9-]+"
+REFERENCE = rf"skills/{PIPELINE}/references/({CHAPTER})\.md"
+OWNED = re.compile(REFERENCE + "|" + r"rules/rs-[a-z0-9-]+\.mdc?|skills/rs-[a-z0-9-]+/SKILL\.md|"
                    r"agents/rule-reviewer\.(?:md|toml)|rulehub/user-rules-paste\.txt")
 AGENTS_LIMIT = 32768
 SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -67,8 +70,39 @@ def render_claude(rules):
     return files
 
 
+def codex_path(name, grouped=True):
+    if grouped and re.fullmatch(CHAPTER, name):
+        return f"skills/{PIPELINE}/references/{name}.md"
+    return f"skills/{name}/SKILL.md"
+
+
+def codex_inventory(root):
+    """保留每册的独立校验。禁止同一逻辑分册同时存在于两个位置。"""
+    base = Path(root)
+    result = {}
+    for pattern in ("skills/rs-*/SKILL.md", f"skills/{PIPELINE}/references/rs-*.md"):
+        for path in base.glob(pattern):
+            rel = path.relative_to(base).as_posix()
+            name = path.parent.name if path.name == "SKILL.md" else path.stem
+            if name in result or rel != codex_path(name):
+                raise ValueError("分册重复或位置不符，请先核对迁移 " + name)
+            result[name] = files.child(base, rel)
+    return result
+
+
 def render_codex(rules):
-    return {f"skills/{sid(r)}/SKILL.md": skill(r, True, 500) for r in rules if r.kind != "always"}
+    """按流程聚合专项索引，正文仍独立，只有读取对应章节时才加载。"""
+    selected = {sid(r): r for r in rules if r.kind != "always"}
+    out, refs = {}, []
+    for name, rule in selected.items():
+        key = codex_path(name, PIPELINE in selected)
+        out[key] = skill(rule, True, 500)
+        if re.fullmatch(REFERENCE, key):
+            refs.append("references/" + Path(key).name)
+    if refs:
+        out[codex_path(PIPELINE)] += ("\n\n## 按需参考\n\n按本次影响选读下列相对路径。"
+            "交付复核查 09。\n\n" + "".join("- " + ref + "\n" for ref in sorted(refs)))
+    return out
 
 
 def profile_size(base, rendered):
@@ -76,7 +110,8 @@ def profile_size(base, rendered):
     driver = Path(__file__).resolve().parents[1]/"codex-profile/profile.py"
     if sys.platform != "darwin" or not driver.is_file() or "### 00-core-digest\n" not in base:
         return None
-    skills = {Path(k).parent.name: text for k, text in rendered.items() if k.endswith("/SKILL.md")}
+    skills = {(Path(k).stem if re.fullmatch(REFERENCE, k) else Path(k).parent.name): text
+              for k, text in rendered.items() if k.endswith("/SKILL.md") or re.fullmatch(REFERENCE, k)}
     try:
         result = subprocess.run([sys.executable, "-B", driver, "candidate"], capture_output=True,
                                 input=json.dumps({"base": base, "skills": skills}).encode(), timeout=10)
@@ -93,7 +128,12 @@ def agents_block(rules):
         if r.kind == "always":
             parts += [f"### {r.id}", r.body.strip(), ""]
     parts.append("### 按需技能")
-    parts += [f"- {sid(r)}：{desc(r, True)}" for r in rules if r.kind != "always"]
+    grouped = any(sid(r) == PIPELINE and not r.always for r in rules)
+    for r in rules:
+        if not r.always:
+            path = codex_path(sid(r), grouped)
+            label = path if re.fullmatch(REFERENCE, path) else desc(r, True)
+            parts.append(f"- {sid(r)}：{label}")
     return "\n".join(parts)
 
 
@@ -142,6 +182,9 @@ def validate(rel, content):
             out.append(f"技能名 {name!r} 与目录不符或不合法")
         if not meta.get("description") or len(json.loads(meta["description"])) > 1024:
             out.append("技能描述为空或超过 1024 字符")
+    elif re.fullmatch(REFERENCE, rel):
+        if meta.get("name") != Path(rel).stem or not meta.get("description"):
+            out.append("参考分册名或说明与路径不匹配")
     elif rel.endswith(".mdc"):
         if not (meta.get("description") or meta.get("globs")):
             out.append("缺少 description 或 globs")

@@ -1,6 +1,6 @@
 """Local-only tests: no model calls, authentication or modification of the real profile."""
 import hashlib
-from profile import required_java, managed
+from profile import required_java, managed, targets
 import json
 import os
 import shutil
@@ -10,7 +10,7 @@ from pathlib import Path
 
 base = Path(__file__).resolve().parent
 real = Path(os.getenv("CODEX_HOME") or Path.home()/".codex").expanduser().absolute()
-names = [real/"skills"/name/"SKILL.md" for name in json.loads((base/"rules-baseline.json").read_bytes())]
+names = [real/targets.codex_path(name) for name in json.loads((base/"rules-baseline.json").read_bytes())]
 
 
 def snapshot():
@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as d:
     shutil.copyfile(real/"AGENTS.md",orig)
     for p in names:
         dest=home/p.relative_to(real)
-        dest.parent.mkdir(parents=True)
+        dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(p,dest)
     (work/"AGENTS.md").write_text("LOCAL_PROJECT_SENTINEL")
     first=render()
@@ -70,11 +70,14 @@ with tempfile.TemporaryDirectory() as d:
         else:
             assert lean.decode().count(text.strip()) == 1, name
     assert second.count(json.dumps(lean.decode().strip(),ensure_ascii=False)[1:-1])==1
-    java=[p.parent.name for p in names if p.parent.name.startswith("rs-java-")]
-    assert len(names)==len(set(names)) and required_java().issubset(java)
-    assert all(name in second for name in java)
-    assert all(s in second for s in required_java())
-    assert all(s in lean.decode() for s in ("12-pipeline", "09-checklist"))
+    java=sorted(required_java())
+    assert len(names)==len(set(names)) and all(home/targets.codex_path(name) in
+        [home/p.relative_to(real) for p in names] for name in java)
+    pipeline=(home/targets.codex_path(targets.PIPELINE)).read_text()
+    assert targets.PIPELINE in second and "09-checklist" in pipeline
+    for name in java:
+        if name != targets.PIPELINE:
+            assert name not in second and name+".md" in pipeline and (home/targets.codex_path(name)).is_file()
     print('CLI profile bytes',orig.stat().st_size,len(lean),'rendered JSON bytes',len(first.encode()),len(second.encode()))
     print('Java skill metadata visible',sum(s in first for s in java),sum(s in second for s in java))
     print('Security block, project instructions, Java references OK', len(java))
@@ -92,7 +95,7 @@ with tempfile.TemporaryDirectory() as d:
     out.symlink_to(orig)
     for a in ("restore","enable","status"):invoke(a,False)
     out.unlink()
-    (home/"skills"/java[0]/"SKILL.md").write_text("")
+    (home/targets.codex_path(java[0])).write_text("")
     invoke("enable",False)
     assert not out.exists()
     print('Re-enable, restore, source change, symlink and missing rule checks OK')

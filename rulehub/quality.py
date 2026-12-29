@@ -215,7 +215,7 @@ def frontend_functions(records, classes):
         yield fn
 
 
-def review(source, ranges, duplicates, report, parsed):
+def review(source, ranges, duplicates, report, parsed, *, review_length=False):
     path, text, label = source
     classes = []
     if path.suffix == ".java":
@@ -243,8 +243,11 @@ def review(source, ranges, duplicates, report, parsed):
             continue
         checked += 1
         if problem := fn.length_issue():
-            violations.append(f"{label}:{problem}")
-            failures += 1
+            if review_length:
+                notes.append((fn.start, "需说明内聚性与测试覆盖。" + problem))
+            else:
+                violations.append(f"{label}:{problem}")
+                failures += 1
         caller = single.get((fn.scope, fn.name))
         if caller and fn.simple:
             violations.append(f"{label}:{fn.start} 单次短函数 {fn.name} 仅由 {caller.name}（第 {caller.start} 行）调用，"
@@ -274,7 +277,7 @@ def command(args):
         sources.update(related)
         ranges.update({p: [] for p in related})
         print(f"额外对照 {len(related)} 个已跟踪文件，仅提示重复实现。")
-    return inspect_sources(sources, ranges, report)
+    return inspect_sources(sources, ranges, report, review_length=args.review_length)
 
 
 def source_labels(paths):
@@ -292,7 +295,7 @@ def source_labels(paths):
             for i, (p, name) in enumerate(labels.items(), 1)}
 
 
-def inspect_sources(sources, ranges, report=None, *, violations=None):
+def inspect_sources(sources, ranges, report=None, *, violations=None, review_length=False):
     report = report or {}
     violations = [] if violations is None else violations
     parsed = frontend.parse({p: t for p, t in sources.items()
@@ -308,7 +311,8 @@ def inspect_sources(sources, ranges, report=None, *, violations=None):
             continue
         source = (path, text, labels[path])
         total, issues_found, count, issues = review(source, ranges.get(path), duplicates,
-                                                     report.get(path, []), parsed.get(path))
+                                                     report.get(path, []), parsed.get(path),
+                                                     review_length=review_length)
         violations.extend(issues)
         checked += total
         failures += issues_found
@@ -320,6 +324,8 @@ def inspect_sources(sources, ranges, report=None, *, violations=None):
             label = "相同实现" if len({raw for _, _, raw in group}) == 1 else "改名后相似实现"
             print("复核" + label, "、".join(name for name, _, _ in group), "核对语义和权限后再决定是否提取。")
             reminders += 1
-    print(f"检查 {len(sources)} 个文件、{checked} 个函数，超长 {failures} 处，单次拆分 {len(violations) - failures} 处，复核提示 {reminders} 处。"
+    if review_length:
+        print("设计复核，超长只提示。不能据此声明严格检查通过。")
+    print(f"检查 {len(sources)} 个文件、{checked} 个函数，超长拦截 {failures} 处，单次拆分 {len(violations) - failures} 处，复核提示 {reminders} 处。"
           "Java 使用语法树，单一职责和复用需读代码确认。")
     return int(bool(violations))

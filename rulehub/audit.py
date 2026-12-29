@@ -84,7 +84,10 @@ def override_issues(home):
     directory = Path(__file__).resolve().parents[1]/"codex-profile"
     if (directory/"rules-baseline.json").is_file():
         expected = json.loads((directory/"rules-baseline.json").read_bytes())
-        actual = {p.parent.name: sha(p.read_bytes()) for p in (root/"skills").glob("rs-*/SKILL.md")}
+        try:
+            actual = {name: sha(p.read_bytes()) for name, p in targets.codex_inventory(root).items()}
+        except (ValueError, files.Conflict) as exc:
+            return [str(exc)]
         if expected != actual:
             issues.append("Codex 分册与发行基线不一致，请检查 profile.py review")
         stamp = f"<!-- rulehub-skills {skill_edition(root, expected)} -->".encode()

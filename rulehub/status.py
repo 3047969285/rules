@@ -20,7 +20,7 @@ def signature(home, src, original, models):
                   json.dumps(models, sort_keys=True), str(root.resolve())):
         stamp.update(value.encode()+b"\0")
     for module in ("targets.py", "model.py", "reviewer.py", "cli.py", "status.py", "../codex-profile/profile.py",
-                   "../codex-profile/core.md", "../codex-profile/java.md", "../codex-profile/rules-baseline.json"):
+                   "../codex-profile/core.md", "../codex-profile/rules-baseline.json"):
         code = Path(__file__).parent/module
         stamp.update(code.read_bytes() if code.is_file() else b"-")
     for client in (".claude", ".codex", ".cursor"):
@@ -32,7 +32,8 @@ def signature(home, src, original, models):
         names = set(targets.manifest_items(raw)) - {targets.BLOCK_KEY}
         for folder in ("rules", "skills"):
             names.update(str(item.relative_to(base)) if not item.is_dir() else
-                         str(item.relative_to(base)/"SKILL.md") for item in (base/folder).glob("rs-*"))
+                         str(item.relative_to(base)/"SKILL.md") for item in (base/folder).glob("rs-*")
+                         if not item.is_dir() or (item/"SKILL.md").exists())
         if client == ".codex":
             names.update(("AGENTS.md", "AGENTS.override.md"))
         for name in sorted(names):
