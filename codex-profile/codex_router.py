@@ -12,6 +12,7 @@ import tempfile
 STATE = ".rulehub-session-context.json"
 LIMIT = 256
 WINDOW = 256 * 1024
+FIRST_WINDOW = 1024 * 1024
 MAX_CONTEXT = 8704
 START, END = b"<!-- rulehub:begin -->", b"<!-- rulehub:end -->"
 
@@ -152,7 +153,7 @@ def publish(home, version, event, previous=None):
     return "delta:"+current if section else current
 
 
-def recent_records(home, session, name):
+def recent_records(home, session, name, *, first=False):
     """仅取当前会话末尾的完整记录。限定目录、文件身份和读取量。"""
     if not isinstance(name, str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", session):
         return ()
@@ -171,9 +172,11 @@ def recent_records(home, session, name):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         if not os.path.samestat(info, os.fstat(stream.fileno())):
             return ()
-        start = max(0, info.st_size - WINDOW)
+        # 首次提交的附件可能占满常规尾窗。只在短日志且尚无收据时扩大本地核对范围。
+        window = FIRST_WINDOW if first and info.st_size <= FIRST_WINDOW else WINDOW
+        start = max(0, info.st_size - window)
         stream.seek(start)
-        raw = stream.read(WINDOW)
+        raw = stream.read(window)
         if not raw.endswith(b"\n") or cache_identity(path) != initial:
             return ()
     if start:
@@ -208,7 +211,7 @@ def context_state(home, session, path, version, previous):
     """核对当前入口、旧版或失效边界。旧版缓存不能跨越压缩和回退。"""
     try:
         state = "unknown"
-        for row in recent_records(home,session,path):
+        for row in recent_records(home,session,path,first=not previous):
             if any(key in row for key in (b'"compacted"',b'"thread_rolled_back"',b'"context_compacted"')):
                 return "reset"
             if b'"turn_context"' in row[:160]:

@@ -83,6 +83,25 @@ class NativeReceipt(ProfileFixture):
             self.path.write_text(json.dumps(row, ensure_ascii=False)+"\n")
             self.assertIn("## 判断原则", self.submit("", "SessionStart", source="resume", **self.meta))
 
+    def test_large_first_turn_keeps_bounded_native_check_and_reset(self):
+        row = json.loads(self.native())
+        row["payload"]["content"].append(dict(type="input_text",text="<environment_context></environment_context>"))
+        prefix = json.dumps(row,ensure_ascii=False)+"\n"
+        def image(size):
+            block = dict(type="input_image",image_url="x"*size)
+            item = dict(type="message", role="user", content=[block])
+            return json.dumps(dict(type="response_item",payload=item))+"\n"
+        wide = prefix+image(384*1024)
+        self.path.write_text(wide)
+        self.assertEqual("",self.submit("ask",**self.meta))
+        self.assertNotIn("input_image",self.cache.read_text())
+        self.assertNotIn("## 判断原则",self.cache.read_text())
+        for raw in (wide+'{"type":"compacted","payload":{}}\n',
+                    prefix+image(codex_router.FIRST_WINDOW),wide[:-1]):
+            self.cache.unlink()
+            self.path.write_text(raw)
+            self.assertIn("## 判断原则",self.submit("ask",**self.meta))
+
     def test_only_report_aggregate_usage_for_matching_first_turn(self):
         def line(kind, **data):
             return json.dumps(dict(type=kind, payload=data))+"\n"
