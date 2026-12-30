@@ -11,6 +11,7 @@ import tempfile
 
 STATE = ".rulehub-session-context.json"
 LIMIT = 256
+UUID_PATTERN = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 WINDOW = 256 * 1024
 FIRST_WINDOW = 1024 * 1024
 MAX_CONTEXT = 8704
@@ -78,7 +79,7 @@ def read_versions(path):
     sent = doc["rulehub-v2"]
     if (not isinstance(sent, dict) or len(sent) > LIMIT or
             any(not re.fullmatch("[a-f0-9]{32}", key) or not isinstance(value, str)
-                or not re.fullmatch("(?:(?:native|delta):)?[a-f0-9]{20}", value) for key, value in sent.items())):
+                or not re.fullmatch("(?:(?:native|delta|pending:[a-f0-9]{16}):)?[a-f0-9]{20}", value) for key, value in sent.items())):
         raise ValueError("会话版本记录异常")
     return sent
 
@@ -90,7 +91,7 @@ def emit(message, event="UserPromptSubmit"):
 
 def changed_section(home, previous, text):
     """只比较当前受管正文与本会话已知的已校验备份。只返回新版片段。"""
-    if not previous or previous.startswith("delta:"):
+    if not previous or previous.startswith(("delta:", "pending:")):
         return None
     stamp = previous.removeprefix("native:").encode()
     current = (home/"AGENTS.override.md").read_bytes().partition(b"\n")[2]
@@ -155,7 +156,7 @@ def publish(home, version, event, previous=None):
 
 def recent_records(home, session, name, *, first=False):
     """仅取当前会话末尾的完整记录。限定目录、文件身份和读取量。"""
-    if not isinstance(name, str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", session):
+    if not isinstance(name, str) or not re.fullmatch(UUID_PATTERN, session):
         return ()
     path = Path(name)
     root = home.resolve()/"sessions"
@@ -207,39 +208,94 @@ def native_instructions(content):
     return instructions
 
 
-def context_state(home, session, path, version, previous):
-    """核对当前入口、旧版或失效边界。旧版缓存不能跨越压缩和回退。"""
+def opening_turn(rows, expected, event):
+    """仅识别同一轮的启动记录和上下文。已有用户输入、截断或状态不明时不推测。"""
+    current = None
+    for raw in rows:
+        record = json.loads(raw)
+        kind, payload = record["type"], record["payload"]
+        if kind == "turn_context" and not current:
+            current = payload.get("turn_id")
+            if not isinstance(current, str) or not re.fullmatch(UUID_PATTERN, current):
+                return None
+            if event == "UserPromptSubmit" and current != expected:
+                return None
+        elif kind == "event_msg" and payload.get("type") == "task_started":
+            if current and payload.get("turn_id") == current:
+                return hashlib.sha256(current.encode()).hexdigest()[:16]
+            return None
+        elif kind == "event_msg" and payload.get("type") == "thread_settings_applied":
+            continue
+        elif kind == "response_item" and payload.get("role") == "developer":
+            continue
+        elif not (current and kind == "world_state"):
+            return None
+    return None
+
+
+def context_state(home, session, path, version, previous, event, turn):
+    """正在准备的首轮只能触发条件提示，不能证明正文已送达。"""
     try:
-        state = "unknown"
-        for row in recent_records(home,session,path,first=not previous):
-            if any(key in row for key in (b'"compacted"',b'"thread_rolled_back"',b'"context_compacted"')):
-                return "reset"
-            if b'"turn_context"' in row[:160]:
-                state = "continuous"
-            if (b'"response_item"' not in row[:160] or b"# AGENTS.md instructions" not in row
-                    or b"<!-- codex-profile-v4 " not in row):
-                continue
-            record = json.loads(row)
-            payload = record.get("payload")
-            if record.get("type") != "response_item" or not isinstance(payload,dict):
-                continue
-            if payload.get("type") != "message" or payload.get("role") != "user":
-                continue
-            instructions = native_instructions(payload.get("content"))
-            if not instructions:
-                return "unknown"
-            entry = (home/"AGENTS.override.md").read_text().strip()
-            if ("\n"+entry+"\n") in ("\n"+instructions) and verified_version(home) == version:
-                return "native"
-            if previous and "<!-- codex-profile-v4 "+previous.removeprefix("native:") in instructions:
-                return "continuous"
-            return "unknown"
+        unconfirmed = not previous or previous.startswith("pending:")
+        rows = list(recent_records(home, session, path, first=unconfirmed))
+        state = observed_context(home, rows, version, previous)
+        if state in ("native", "reset", "invalid"):
+            return state
+        token = opening_turn(rows, turn, event)
+        if token:
+            return "pending:"+token+":"+version
         return state
-    except (ValueError,OSError,RuntimeError,AttributeError):
+    except (ValueError, OSError, RuntimeError, AttributeError, KeyError, TypeError, RecursionError):
         return "unknown"
 
 
-def refresh(home, session, version, event="UserPromptSubmit", transcript=None):
+def observed_context(home, rows, version, previous):
+    """核对当前入口、旧版或失效边界。旧版缓存不能跨越压缩和回退。"""
+    state = "unknown"
+    for row in rows:
+        if any(key in row for key in (b'"compacted"',b'"thread_rolled_back"',b'"context_compacted"')):
+            return "reset"
+        if b'"turn_context"' in row[:160]:
+            state = "continuous"
+        if (b'"response_item"' not in row[:160] or b"# AGENTS.md instructions" not in row
+                or b"<!-- codex-profile-v4 " not in row):
+            continue
+        record = json.loads(row)
+        payload = record.get("payload")
+        if record.get("type") != "response_item" or not isinstance(payload,dict):
+            continue
+        if payload.get("type") != "message" or payload.get("role") != "user":
+            continue
+        instructions = native_instructions(payload.get("content"))
+        if not instructions:
+            return "invalid"
+        entry = (home/"AGENTS.override.md").read_text().strip()
+        if ("\n"+entry+"\n") in ("\n"+instructions) and verified_version(home) == version:
+            return "native"
+        if previous and "<!-- codex-profile-v4 "+previous.removeprefix("native:") in instructions:
+            return "continuous"
+        return "unknown"
+    return state
+
+
+def deliver(home, version, event, state, previous):
+    if state == "native":
+        return "native:"+version
+    if state.startswith("pending:"):
+        if previous == state:
+            return previous
+        if not (previous and previous.startswith("pending:") and previous.endswith(":"+version)):
+            if verified_version(home) != version:
+                return None
+            emit(f"用户全局偏好 codex-profile-v4 {version}。仅在缺少该版完整原生指令时，"
+                 "先按现有权限读取 Codex 主目录 AGENTS.override.md，无法核实时说明。", event)
+            return state
+        # 上次仅发出条件提示。经过一轮仍没有原生凭据时，必须恢复完整正文。
+    baseline = previous if state == "continuous" and event == "UserPromptSubmit" else None
+    return publish(home, version, event, baseline)
+
+
+def refresh(home, session, version, event="UserPromptSubmit", transcript=None, turn=None):
     """先复用同版记录，再核实原生入口。只登记确有依据的来源。"""
     if session is None:
         publish(home, version, event)
@@ -258,12 +314,10 @@ def refresh(home, session, version, event="UserPromptSubmit", transcript=None):
         previous = sent.get(key) if sent is not None else None
         if event == "UserPromptSubmit" and previous in (version, "native:"+version, "delta:"+version):
             return
-        state = context_state(home, session, transcript, version, previous)
-        if state == "native":
-            receipt = "native:"+version
-        else:
-            baseline = previous if state == "continuous" and event == "UserPromptSubmit" else None
-            receipt = publish(home,version,event,baseline)
+        state = context_state(home, session, transcript, version, previous, event, turn)
+        if sent is None and state.startswith("pending:"):
+            state = "unknown"
+        receipt = deliver(home, version, event, state, previous)
         if not receipt or sent is None or previous == receipt:
             return
         sent.pop(key, None)
@@ -303,7 +357,7 @@ def main():
     try:
         version = verified_version(home)
         path = data.get("transcript_path") if event == "UserPromptSubmit" or data.get("source") == "resume" else None
-        refresh(home, data.get("session_id"), version, event, path)
+        refresh(home, data.get("session_id"), version, event, path, data.get("turn_id"))
     except ValueError as error:
         emit(str(error), event)
     except OSError:

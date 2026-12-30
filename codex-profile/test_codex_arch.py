@@ -67,6 +67,76 @@ class NativeReceipt(ProfileFixture):
         return json.dumps(dict(type="response_item",payload=dict(type="message",role=role,
             content=[dict(type="input_text",text=text)])),ensure_ascii=False)+"\n"
 
+    def opening(self, turn, prior=""):
+        def record(kind, **data):
+            return json.dumps(dict(type=kind,payload=data))+"\n"
+        return (prior+record("event_msg",type="task_started",turn_id=turn)
+                +record("response_item",type="additional_tools",role="developer")
+                +record("world_state",full=True)+record("turn_context",turn_id=turn)
+                +record("event_msg",type="thread_settings_applied"))
+
+    def test_client_publishes_native_after_hook_and_confirms_later(self):
+        turn = self.sid[:-1]+"2"
+        self.path.write_text(self.opening(turn))
+        hint = self.submit("first",turn_id=turn,**self.meta)
+        self.assertIn("AGENTS.override.md",hint)
+        self.assertNotIn("## 判断原则",hint)
+        self.assertLess(len(hint.encode()),256)
+        self.assertEqual("", self.submit("duplicate",turn_id=turn,**self.meta))
+        with patch.dict(os.environ, CODEX_SESSION_ID=self.sid):
+            version = codex_router.verified_version(self.home)
+            info = compiler.current_notice(codex_router.read_versions(self.cache),version)
+            self.assertIn("尚未核实",info)
+        self.assertNotIn(turn,self.cache.read_text())
+        turn2 = self.sid[:-1]+"3"
+        self.path.write_text(self.opening(turn2,self.path.read_text()+self.native()))
+        self.assertEqual("",self.submit("second",turn_id=turn2,**self.meta))
+        self.assertIn("native:"+version,self.cache.read_text())
+
+    def test_resume_then_prompt_share_notice_until_replacement_arrives(self):
+        self.path.write_text(self.native())
+        self.assertEqual("",self.submit("old",**self.meta))
+        self.change_entry(("反向验证","反向验证并核实证据"),("优先组合","优先用组合"))
+        turn = self.sid[:-1]+"2"
+        self.path.write_text(self.opening(turn,self.native()))
+        hint = self.submit("","SessionStart",source="resume",**self.meta)
+        self.assertIn("缺少该版",hint)
+        self.assertNotIn("## 判断原则",hint)
+        dev = dict(type="message",role="developer",content=[dict(type="input_text",text=hint)])
+        row = json.dumps(dict(type="response_item",payload=dev),ensure_ascii=False)+"\n"
+        self.path.write_text(self.path.read_text()+row)
+        self.assertEqual("",self.submit("go",turn_id=turn,**self.meta))
+        fresh = self.native(self.dest.read_text().strip())
+        self.path.write_text(self.path.read_text()+fresh)
+        self.assertEqual("",self.submit("","SessionStart",source="resume",**self.meta))
+        self.assertIn("native:",self.cache.read_text())
+
+    def test_missing_native_is_not_acknowledged_and_gets_full_fallback(self):
+        turn = self.sid[:-1]+"2"
+        self.path.write_text(self.opening(turn))
+        self.assertIn("先按现有权限读取",self.submit("first",turn_id=turn,**self.meta))
+        turn2 = self.sid[:-1]+"3"
+        self.path.write_text(self.opening(turn2,self.path.read_text()))
+        actual = self.submit("next",turn_id=turn2,**self.meta)
+        self.assertIn(codex_router.verified_entry(self.home)[1],actual)
+        self.assertNotIn("pending:",self.cache.read_text())
+        self.assertEqual("",self.submit("again",turn_id=turn2,**self.meta))
+
+    def test_unreliable_timing_and_reset_do_not_defer_delivery(self):
+        turn = self.sid[:-1]+"2"
+        raw = self.opening(turn)
+        for content in (raw.replace(turn,self.sid,1), raw.replace(turn,self.sid),
+                        raw[:-1], raw+'{"type":"compacted","payload":{}}\n',
+                        raw.split("\n",1)[1],raw+'{"type":"event_msg","payload":{"type":"task_complete"}}\n',
+                        raw.replace('"developer"', '"user"')):
+            self.path.write_text(content)
+            self.assertIn("## 判断原则",self.submit("next",turn_id=turn,**self.meta))
+            self.cache.unlink()
+        self.path.write_text(raw)
+        self.cache.write_text("unknown")
+        self.assertIn("## 判断原则",self.submit("next",turn_id=turn,**self.meta))
+        self.assertEqual("unknown",self.cache.read_text())
+
     def test_desktop_multi_block_matches_only_full_native_entry(self):
         row = json.loads(self.native())
         blocks = row["payload"]["content"]
