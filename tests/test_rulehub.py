@@ -220,6 +220,33 @@ class SyncTests(Base):
 
 
 class CodexAgentsTests(Base):
+    def test_plugin_audit_matches_runtime_code_without_running_cache(self):
+        from pathlib import Path
+        from rulehub import audit
+        repo = Path(T.__file__).resolve().parents[1]
+        manifest = ".claude-plugin/plugin.json"
+        release = json.loads((repo/manifest).read_text())["version"]
+        cache = Path(self.home)/".codex/plugins/cache/rule-hub/rule-hub"
+        installed = cache/release
+        self.assertEqual(audit.plugin_issues(self.home, []), [])
+        self.assertIn("codex",audit.plugin_issues(self.home, ["codex"])[0])
+        for rel in (manifest, "bin/rulehub", "hooks/hooks.json"):
+            write(str(installed/rel), (repo/rel).read_text())
+        for folder in ("rulehub", "hooks"):
+            for path in (repo/folder).glob("*.py"):
+                write(str(installed/folder/path.name), path.read_text())
+        self.assertEqual(audit.plugin_issues(self.home, ["codex"]), [])
+        reader = installed/"rulehub/targets.py"
+        reader.write_text("raise RuntimeError('stale reader')")
+        issues = audit.plugin_issues(self.home, ["codex", "codex", "claude"])
+        self.assertEqual(len(issues), 2)
+        self.assertIn("rulehub/targets.py",issues[0])
+        self.assertIn("claude",issues[1])
+        self.assertIn("stale reader",reader.read_text())
+        reader.unlink()
+        reader.symlink_to(repo/"rulehub/targets.py")
+        self.assertIn("rulehub/targets.py",audit.plugin_issues(self.home, ["codex"])[0])
+
     def test_audit_uses_one_rule_snapshot_and_one_render_per_target(self):
         self.assertEqual(self.sync()[0], 0)
         with mock.patch("rulehub.cli.load_rules", wraps=load_rules) as load, \

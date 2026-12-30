@@ -459,7 +459,10 @@ def register_checks(sub):
     s.add_argument("--quiet", action="store_true")
     s.add_argument("--hook", action="store_true", help="失败时以 systemMessage 形式提示 退出码恒为 0")
     s.set_defaults(fn=cmd_sync)
-    sub.add_parser("audit", help="只读检查生成物、V4 入口、执行方式和已知缺口").set_defaults(fn=cmd_check)
+    audit_cmd = sub.add_parser("audit", help="只读检查生成物、V4 入口、执行方式和已知缺口")
+    audit_cmd.add_argument("--plugin", action="append", choices=("codex","claude"),
+                           help="核对指定客户端已安装的同步程序，可重复")
+    audit_cmd.set_defaults(fn=cmd_check)
     sub.add_parser("check").set_defaults(fn=cmd_check)
     lt = sub.add_parser("lint")
     lt.add_argument("--dups", action="store_true")

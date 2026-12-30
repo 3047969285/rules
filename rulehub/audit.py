@@ -115,6 +115,37 @@ def target_issues(root, generated, block, home, *, notices=True):
     return issues
 
 
+def plugin_issues(home, clients):
+    """只核对指定客户端的发行副本，不能由仓库自身的检查推断客户端已更新。"""
+    if not clients:
+        return []
+    repo = Path(__file__).resolve().parents[1]
+    manifest = ".claude-plugin/plugin.json"
+    try:
+        version = json.loads((repo/manifest).read_bytes()).get("version")
+        if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+            return ["插件清单版本无效"]
+        paths = [manifest, "bin/rulehub", "hooks/hooks.json"]
+        for folder in ("rulehub", "hooks"):
+            paths.extend(p.relative_to(repo).as_posix() for p in (repo/folder).glob("*.py"))
+        expected = {rel: (repo/rel).read_bytes() for rel in paths}
+    except (OSError, AttributeError, ValueError):
+        return ["无法核对插件发行清单或同步程序"]
+    issues = []
+    for client in dict.fromkeys(clients):
+        root = Path(home).expanduser()/("."+client)
+        for rel, data in expected.items():
+            try:
+                path = files.child(root, f"plugins/cache/rule-hub/rule-hub/{version}/{rel}")
+                if files.read(path) == data:
+                    continue
+            except (OSError, files.Conflict):
+                pass
+            issues.append(f"{client} 插件 {version} 缺失或不一致，请更新并复核 {rel}")
+            break
+    return issues
+
+
 def report(args, rules, src, known=()):
     auto, manual, missing, gaps, stale = enforcers.report(rules, enforcers.load(src))
     external, prompt, local = [], [], []
@@ -129,7 +160,7 @@ def report(args, rules, src, known=()):
         print(f"部分覆盖 {key}  {gaps[key]}")
     print(f"未登记 {len(missing)}，过期 {len(stale)}，试运行 {len(config.trial_rules())}")
     root = Path(args.home).expanduser()/".codex"
-    issues = list(missing) + list(stale)
+    issues = list(missing) + list(stale) + plugin_issues(args.home, getattr(args, "plugin", None))
     if (root/"AGENTS.override.md").is_file():
         drivers = list(root.glob("local-codex-router-*.py"))
         hooks = root/"hooks.json"

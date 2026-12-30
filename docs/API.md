@@ -107,6 +107,8 @@ rulehub quality --changed --checkstyle-report build/reports/checkstyle/main.xml 
 
 ### `rulehub audit`
 
+升级后从发行仓库执行 `rulehub audit --plugin codex --plugin claude`，只指定已安装的客户端。按清单版本逐文件核对默认缓存中的同步程序和 Hook，缺失或不一致时报错。不执行缓存代码，不更改客户端信任。仍需用实际会话确认运行效果。
+
 只读运行生成物检查、执行方式核对和重复段落提示。存在 V4 时核对摘要、分册和路由。macOS 主仓库额外调用本地编译器重新比较完整入口。已知部分覆盖单列，运行时启用情况需查客户端。
 
 ### `rulehub git-check --repo DIR --personal OWNER/REPO --branch NAME --commit SHA [--published]`
