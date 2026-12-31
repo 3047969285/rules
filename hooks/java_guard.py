@@ -106,12 +106,12 @@ def pre(path, tool_input, session_id=""):
         return ("ask", "；".join(reasons))
 
 
-def post(paths):
+def post(paths, receipt=None):
     texts = {Path(path): Path(path).read_text(encoding="utf-8", errors="replace") for path in paths}
     java = {p: t for p, t in texts.items() if p.suffix == ".java"}
     try:
         errors = []
-        parsed = java_source.parse(java, errors=errors)
+        parsed = java_source.parse(java, errors=errors, receipt=receipt)
         yield from errors
     except ValueError as error:
         # 一个未写完的文件不能让其它文件的写后检查静默消失。
@@ -149,7 +149,12 @@ def main(data, inputs, *, combined=False):
     if not before:
         import stage_gate
         stage_gate.handle(data, inputs)
-        if paths and (notes := list(post(paths))):
+        if not paths:
+            return
+        from rulehub.parse_receipt import Receipt
+        with Receipt(session, publish=True) as receipt:
+            notes = list(post(paths, receipt))
+        if notes:
             out = {"hookEventName": "PostToolUse", "additionalContext": "\n".join(notes[:10])}
             print(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
         return
@@ -158,7 +163,7 @@ def main(data, inputs, *, combined=False):
         import stage_gate
         if result := secret_guard.check(inputs):
             results.insert(0, result)
-        # 已有拦截或询问时仍检查阶段，但不能消耗这次写入的名额。
+        # 已有拦截或询问时仍核对风险，不预占写入目标。
         if result := stage_gate.handle(data, inputs, allowed=not results):
             results.insert(0, result)
     emit_decisions(results)

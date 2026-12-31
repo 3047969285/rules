@@ -106,7 +106,10 @@ def cmd_sync(args):
         except errors as exc:
             failed.append(f"{os.path.basename(root)}: {exc}")
     if not args.dry_run and prepared:
-        history.snapshot(src, args.home, expected=original)
+        if config().get("backup_on_update") is not False:
+            history.snapshot(src, args.home, expected=original)
+        elif history.collect(src) != original:
+            raise managed.Conflict("预检期间规则源已改变，请重新核对后再试")
     for root, changes in prepared:
         try:
             rep = T.publish(changes, args.dry_run)

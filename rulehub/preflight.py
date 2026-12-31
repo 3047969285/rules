@@ -2,9 +2,21 @@
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+import re
 
 from . import changes, privacy, quality
 from .config import in_scope
+
+
+MARKER = re.compile(r"^(?:<{7,}|>{7,})(?:[ \t]|$)")
+
+
+def check_lines(lines):
+    """一次遍历所有语言的新增行。只显示文件序号和行号，不输出正文。"""
+    for number, line, text in lines:
+        if MARKER.match(text):
+            raise ValueError(f"输入 {number} 第 {line} 行包含未解决的合并标记")
+        yield number, line, text
 
 
 def inspect(root, *versions):
@@ -16,11 +28,13 @@ def inspect(root, *versions):
         raise ValueError("没有待检查的差异")
     if any(item.mode not in (b"100644", b"100755", b"000000") for item in items):
         raise ValueError("含链接或子模块，需独立核对")
-    if privacy.review(privacy.added_lines(items), allow_empty=True):
+    if privacy.review(check_lines(privacy.added_lines(items)), allow_empty=True):
         return 1
     code = [item for item in items if item.mode != b"000000" and item.path.suffix in quality.SUPPORTED]
+    extra = sum(item.mode != b"000000" for item in items) - len(code)
+    if extra:
+        print(f"{extra} 个文件仅完成通用检查，源码仍须按所属项目工具链验证。")
     if not code:
-        print("本次没有支持范围内的新增或修改源码，未运行函数检查。")
         return 0
     sources = changes.blobs(root, code)
     ranges = {item.path: item.ranges() for item in code}
@@ -62,7 +76,7 @@ def edited_source(workspace, root, value):
     return real
 
 
-def notice(paths, cwd, *, violations=None):
+def notice(paths, cwd, *, violations=None, receipt=None):
     """本地提示不替代命令验收或覆盖已有拦截。缺少有效工作目录时不猜测范围。"""
     if not paths or not isinstance(cwd, str) or not Path(cwd).is_absolute():
         return ""
@@ -81,7 +95,7 @@ def notice(paths, cwd, *, violations=None):
         ranges = changes.working_set(git_files)
         output = StringIO()
         with redirect_stdout(output):
-            quality.inspect_sources(sources, ranges, violations=violations)
+            quality.inspect_sources(sources, ranges, violations=violations, receipt=receipt)
         messages = output.getvalue().splitlines()[:-1]
         if messages:
             return "本轮源码质量提示，请结合业务复核。\n" + "\n".join(messages[:5])[:800]

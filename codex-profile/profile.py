@@ -10,6 +10,7 @@ from lifecycle import V4_DRIVER, active_router, apply, digest, locked, read, rou
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from rulehub import audit, targets, files
+from rulehub.config import config
 HOME = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex").expanduser().absolute()
 BASE = HOME/"AGENTS.md"
 OUT = HOME/"AGENTS.override.md"
@@ -139,8 +140,16 @@ def review(accept=""):
         return
     if accept != token:
         raise ValueError("候选摘要已变化，未修改")
-    apply(HERE,before,desired)
+    publish(HERE, before, desired)
     print("审核基线已更新，尚未部署")
+
+
+def publish(root, before, desired):
+    """无备份模式仍校验并发修改，失败时从本次读入的原文恢复。"""
+    if config().get("backup_on_update") is False:
+        files.commit(before, desired)
+    else:
+        apply(root, before, desired)
 
 
 def install(action, old, before, result):
@@ -165,7 +174,7 @@ def install(action, old, before, result):
         return
     if build(BASE.read_bytes())!=result:
         raise ValueError("规则已变化，请重试")
-    apply(HOME,before,desired)
+    publish(HOME, before, desired)
     print("Codex 入口已写入并校验。")
     if action=="deploy" and existing != new:
         print("请在 Codex 的 Hooks 中审查 Local Codex routing v4 的 UserPromptSubmit 和 SessionStart。")

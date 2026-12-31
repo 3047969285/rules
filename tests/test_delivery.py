@@ -22,7 +22,7 @@ class CodeRules(unittest.TestCase):
             path.write_text("def example():\n" + "    print(1)\n"*60)
             rc, output, _ = run("quality", "--review-length", str(path))
             self.assertEqual(rc, 0)
-            self.assertIn("需说明内聚性", output)
+            self.assertIn("按职责与测试覆盖", output)
             self.assertEqual(run("quality", str(path))[0], 1)
             path.write_text("def invalid(:")
             self.assertNotEqual(run("quality", "--review-length", str(path))[0], 0)
@@ -441,23 +441,23 @@ class StopQualityTests(HookRunner, unittest.TestCase):
             return self.call("evidence_gate.py", {"cwd":str(self.cwd),"transcript_path":str(transcript)},
                              extra_env={"RULEHUB_VIOLATIONS":str(self.root/"v")})
         for events in ([edit, done, steer], [edit, steer, done, steer]):
-            self.assertIn("block", check(events))
+            self.assertIn("超过 60 行", check(events))
             self.assertEqual(check([*events, end, steer]), "")
         self.assertEqual(check([edit, steer]), "")
 
     def test_source_check_needs_no_reply_and_never_requests_verdict(self):
         for final in ("", "已完成", "测试通过只是一句举例。"):
             reply = json.loads(self.run_stop(self.path, final=final))
-            self.assertEqual(reply["decision"], "block")
-            self.assertIn("超过 60 行", reply["reason"])
+            self.assertNotIn("decision", reply)
+            self.assertIn("超过 60 行", reply["systemMessage"])
             for word in ("裁决", "verdict", "全套测试"):
-                self.assertNotIn(word, reply["reason"])
+                self.assertNotIn(word, reply["systemMessage"])
 
-    def test_one_use_wrapper_blocks_and_trial_only_logs(self):
+    def test_one_use_wrapper_warns_and_trial_only_logs(self):
         self.path.write_text("def total(n): return _gross(n)\ndef _gross(n): return n+1\n")
         out = json.loads(self.run_stop(self.path))
-        self.assertEqual(out["decision"], "block")
-        self.assertIn("单次短函数", out["reason"])
+        self.assertNotIn("decision", out)
+        self.assertIn("单次短函数", out["systemMessage"])
         self.assertEqual(self.run_stop(self.path, trial=True), "")
         self.path.write_text("def total(n): return n+1\n")
         self.assertEqual(self.run_stop(self.path), "")
@@ -472,8 +472,8 @@ class StopQualityTests(HookRunner, unittest.TestCase):
 
     def test_only_successful_local_edits_trigger_a_notice(self):
         message = json.loads(self.run_stop(self.path))
-        self.assertEqual(message["decision"], "block")
-        self.assertIn("超过 60 行", message["reason"])
+        self.assertNotIn("decision", message)
+        self.assertIn("超过 60 行", message["systemMessage"])
         self.assertEqual(self.run_stop(self.path, success=False), "")
         outside = self.root/"external.py"
         outside.write_bytes(self.path.read_bytes())
@@ -498,7 +498,7 @@ class StopQualityTests(HookRunner, unittest.TestCase):
         source.write_bytes(self.path.read_bytes())
         linked = alias/source.name
         for item in (linked, linked.relative_to(self.cwd)):
-            self.assertEqual(json.loads(self.run_stop(item) or "{}").get("decision"), "block")
+            self.assertIn("超过 60 行", json.loads(self.run_stop(item))["systemMessage"])
         self.assertEqual(self.run_stop(linked, success=False), "")
         config = self.root/"scope.json"
         with patch.dict(os.environ, RULEHUB_CONFIG=str(config)):

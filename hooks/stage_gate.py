@@ -10,13 +10,39 @@ import time
 from pathlib import Path
 
 from _cfg import changes, emit_decisions, enabled, log_violation, new_text, trial
-from rulehub import files as managed, java_source, task
+from rulehub import files as managed, java_source, mapper, task
 from stop_gate import failed, obj, tool_result
-from rulehub.task import gate_decision, is_source, is_test_file, project_root
+from rulehub.task import gate_decision, is_source, is_test_file
 
 DELIMITER = re.compile(r"[();{]")
 API = re.compile(r"@(?:[\w$]+\.)*(RequestMapping|GetMapping|PutMapping|PostMapping|DeleteMapping|PatchMapping|Transactional)\b", re.M)
-SQL = re.compile(r"\b(select|update|insert|delete|where|join|having|limit|from|order by|group by|and|or)\b|<(if|foreach|choose|set|trim)\b", re.I)
+JAVA_TOKEN = re.compile(r"[\w$]+|>>>=?|>>=?|<<=?|[=!<>+*/%&^|-]=|\+\+|--|&&|\|\||->|::|\S")
+BRACES = re.compile(r"[{}]")
+
+
+def patched(text, hunks):
+    """按上下文定位整行补丁。缺少唯一锚点时由调用方保守处理。"""
+    lines = text.split("\n")
+    cursor = 0
+    for hunk in hunks:
+        before = [line[1:] for line in hunk if line[0] in " -"]
+        after = [line[1:] for line in hunk if line[0] in " +"]
+        if before == after:
+            continue
+        if not before:
+            return None
+        index = None
+        for i in range(cursor, len(lines)):
+            if lines[i] != before[0] or lines[i:i+len(before)] != before:
+                continue
+            if index is not None:
+                return None
+            index = i
+        if index is None:
+            return None
+        lines[index:index+len(before)] = after
+        cursor = index + len(after)
+    return "\n".join(lines)
 
 
 def revisions(path, inp):
@@ -30,33 +56,46 @@ def revisions(path, inp):
         return original, ""
     if "content" in inp:
         return original, delta[1]
+    if inp.get("_hunks"):
+        return original, patched(original, inp["_hunks"])
     updated = original
     for change in inp.get("edits", [inp]):
         old = change.get("old_string", "")
         if not old or old not in updated or (not change.get("replace_all") and updated.count(old) != 1):
-            return delta
+            return original, None
         updated = updated.replace(old, change.get("new_string", ""))
     return original, updated
 
 
+def transaction_end(masked, start):
+    depth = 0
+    for token in BRACES.finditer(masked, start):
+        depth += 1 if token[0] == "{" else -1
+        if not depth:
+            return token.end()
+    return len(masked)
+
+
 def contracts(text):
-    """比较带映射或事务注解的声明，字符串值参与比较，注释和字符串内的伪注解不参与。"""
+    """接口比较声明，事务比较完整作用域。字面量参与比较，忽略注释和排版。"""
     masked = java_source.mask(text)
     for match in API.finditer(masked):
         depth, end = 0, len(text)
         for token in DELIMITER.finditer(masked, match.end()):
             if token[0] in ";{" and not depth:
                 end = token.start()
+                if match[1] == "Transactional" and token[0] == "{":
+                    end = transaction_end(masked, end)
                 break
             depth += 1 if token[0] == "(" else -1 if token[0] == ")" else 0
         declaration = text[match.start():end]
         tokens, start = [], 0
         for literal in java_source.LITERALS.finditer(declaration):
-            tokens.extend(re.findall(r"\w+|\S", declaration[start:literal.start()]))
+            tokens.extend(JAVA_TOKEN.findall(declaration[start:literal.start()]))
             if not literal[0].startswith("/"):
                 tokens.append(literal[0])
             start = literal.end()
-        tokens.extend(re.findall(r"\w+|\S", declaration[start:]))
+        tokens.extend(JAVA_TOKEN.findall(declaration[start:]))
         yield tuple(tokens)
 
 
@@ -64,29 +103,27 @@ def high_risk(path, inp):
     if not path.endswith((".java", ".xml")) or is_test_file(path):
         return False
     before, after = revisions(path, inp)
+    if after is None:
+        if path.endswith(".xml"):
+            return is_source(path, before) or is_source(path, new_text(inp))
+        fragments = [before, new_text(inp), inp.get("old_string", "")]
+        fragments.extend(e.get("old_string", "") for e in inp.get("edits", []))
+        return any(API.search(java_source.mask(part)) for part in fragments)
     if before == after:
         return False
     if path.endswith(".java"):
         return sorted(contracts(before)) != sorted(contracts(after))
     if not (is_source(path, before) or is_source(path, after)):
         return False
-    old, new = [re.sub(r"<!--.*?-->", "", text, flags=re.S).strip() for text in (before, after)]
-    return old != new and bool(SQL.search(old + "\n" + new) or re.search(r"[a-zA-Z0-9_$#]", old + new))
+    return mapper.behavior_changed(before, after)
 
 
 def check(inputs, session):
-    files, projects = [], {}
     for inp in inputs:
         path = inp.get("file_path")
         if not path:
             continue
-        proj = project_root(path) if is_source(path) or is_source(path, new_text(inp)) else None
-        if proj:
-            projects.setdefault(proj, set()).add(os.path.realpath(path))
-        files.append((path, proj, high_risk(path, inp)))
-    for path, proj, standard in files:
-        multiple = len(projects.get(proj, ())) > 1
-        result = gate_decision(path, session, standard=standard, multiple=multiple)
+        result = gate_decision(path, session, standard=high_risk(path, inp))
         if result:
             log_violation("stage_gate", "java-12-pipeline", "写入不符合当前阶段")
             if not trial("java-12-pipeline"):
@@ -148,15 +185,13 @@ def serialized(directory):
             os.close(fd)
 
 
-def reserve(pending, rows, identified):
+def reserve(pending, rows, claims):
     """有调用标识时临时协调并发，预检不改已完成记录。"""
-    claims = set()
     before = {}
-    for _, path, target, key, digest in rows:
+    for _, _, _, key, digest in rows:
         before[key] = digest
-        claims.add(task.sha("file:" + path))
-        if target.name != "state.json":
-            claims.add(task.sha("scope:" + str(target)))
+    if not before and not claims:
+        return
     now = time.time()
     for other in pending.parent.glob("*.json"):
         if not re.fullmatch(r"[a-f0-9]{64}\.json", other.name) or other == pending:
@@ -168,8 +203,7 @@ def reserve(pending, rows, identified):
             record = json.loads(managed.read(other))
             if claims.intersection(record.get("claims", ())) and not trial("java-12-pipeline"):
                 return "deny", "另有写入尚未返回，请等结果再核对改动范围。预检不算已写入。"
-    if before:
-        managed.replace(pending, json.dumps({"before": before, "claims": sorted(claims) if identified else []}).encode())
+    managed.replace(pending, json.dumps({"before": before, "claims": sorted(claims)}).encode())
 
 
 def confirm(pending, data, inputs, session):
@@ -184,6 +218,8 @@ def confirm(pending, data, inputs, session):
     record = json.loads(raw)
     before = record.get("before", record)
     written = {}
+    if not before:
+        return
     for item, path, target, key, digest in snapshot(inputs, session):
         if key not in before or before[key] == digest or (digest is None) != bool(item.get("deleted")):
             continue
@@ -210,7 +246,10 @@ def handle(data, inputs, *, allowed=True):
         if result or not allowed:
             pending.unlink(missing_ok=True)
             return result
-        return reserve(pending, snapshot(inputs, session), bool(call))
+        # 普通编辑只防同一文件的并发覆盖。仅显式任务需要内容摘要和写入记录。
+        claims = {task.sha("file:" + os.path.realpath(item["file_path"])) for item in inputs
+                  if call and item.get("file_path") and is_source(item["file_path"], new_text(item))}
+        return reserve(pending, snapshot(inputs, session), claims)
 
 
 if __name__ == "__main__":

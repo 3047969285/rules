@@ -153,3 +153,67 @@ def issues(text):
             for match in pattern.finditer(source):
                 found.add((bisect_right(newlines, match.start())+1, label))
     return [f"{line}: {label}" for line, label in sorted(found)]
+
+
+def statement_shape(text):
+    """只折叠 SQL 词法边界已有的空白，保留引号、行注释边界和提示。"""
+    parts, start = [], 0
+    for match in SQL_TOKEN.finditer(text):
+        parts.append(re.sub(r"[ \t\r\n]+", " ", text[start:match.start()]))
+        parts.append(match[0])
+        start = match.end()
+    parts.append(re.sub(r"[ \t\r\n]+", " ", text[start:]))
+    # 无法确定的引号或方言语法保留原文，避免误把字面量变化当成排版。
+    if any(re.search(r"""['"\x60]|\$\w*\$|/\*""", s) for s in parts[::2]):
+        return text
+    return "".join(parts)
+
+
+def mapper_shape(text):
+    """比较元素、属性和 SQL；不读取外部 DTD，不展开用户定义的实体。"""
+    parser = expat.ParserCreate()
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    events, chars, stack = [], [], []
+
+    def boundary(event):
+        raw = "".join(chars)
+        chars.clear()
+        if stack and raw and (stack[-1] != "mapper" or raw.strip()):
+            # 仅完整语句两端可裁空格，动态元素之间仍要区分是否存在分隔符。
+            if stack[-1] in BLOCKS and events[-1][0] == "open" and event[0] == "close":
+                raw = raw.strip()
+            events.append(("sql", statement_shape(raw)))
+        events.append(event)
+
+    def start(name, attrs):
+        if attrs.get("xml:space") == "preserve":
+            raise ValueError
+        boundary(("open", name, sorted(attrs.items())))
+        stack.append(name)
+
+    def end(name):
+        boundary(("close", name))
+        stack.pop()
+
+    def doctype(name, system, public, internal):
+        if internal:
+            raise ValueError
+        boundary(("dtd", name, system, public))
+
+    parser.StartDoctypeDeclHandler = doctype
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = chars.append
+    parser.ProcessingInstructionHandler = lambda name, data: boundary(("pi", name, data))
+    parser.Parse(text, True)
+    return events
+
+
+def behavior_changed(before, after):
+    if before == after:
+        return False
+    try:
+        return mapper_shape(before) != mapper_shape(after)
+    except (expat.ExpatError, ValueError, LookupError):
+        # 缺少上下文不能证明等价，保守复核。
+        return True

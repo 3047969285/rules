@@ -92,26 +92,21 @@ class WriteEntry(PipelineBase):
         cli.write(mapper, "<mapper><select>select id from t</select></mapper>")
         self.assertEqual(self.event("PreToolUse", "Write", dict(file_path=mapper, content=""))["permissionDecision"], "deny")
 
-    def test_overlapping_calls_reserve_only_while_outstanding(self):
+    def test_concurrent_distinct_writes_do_not_block_each_other(self):
         from concurrent.futures import ThreadPoolExecutor
         items = {k: dict(file_path=self.src(k+".java"), content="class "+k+" {}") for k in ("One", "Two")}
         def submit(key):
             return self.event("PreToolUse", "Write", items[key], tool_use_id=key)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = dict(zip(items, pool.map(submit, items)))
-        winners = [k for k, v in results.items() if not v]
-        self.assertEqual(len(winners), 1, results)
-        first, = winners
-        second, = set(items) - set(winners)
-        self.assertIn("尚未返回", results[second]["permissionDecisionReason"])
-        self.assertFalse(task.session_files("combined", self.proj)[1])
-        self.event("PostToolUse", "Write", items[first], tool_use_id=first, tool_response={"success":False})
-        self.assertEqual(submit(second), {})
-        cli.write(items[second]["file_path"], items[second]["content"])
-        self.event("PostToolUse", "Write", items[second], tool_use_id=second)
-        self.assertIn("第二个", submit(first)["permissionDecisionReason"])
-        self.assertEqual(task.session_files("combined", self.proj)[1], {os.path.realpath(items[second]["file_path"])})
-        self.assertFalse(list((Path(os.environ["RULEHUB_CACHE"])/"pending").glob("*.json")))
+            self.assertEqual(list(pool.map(submit, items)), [{}, {}])
+        conflict = self.event("PreToolUse", "Write", items["One"], session_id="other", tool_use_id="same")
+        self.assertIn("尚未返回", conflict["permissionDecisionReason"])
+        for key, item in items.items():
+            cli.write(item["file_path"], item["content"])
+            self.event("PostToolUse", "Write", item, tool_use_id=key)
+        root = Path(os.environ["RULEHUB_CACHE"])
+        self.assertFalse(list((root/"pending").glob("*.json")))
+        self.assertFalse((root/"sessions").exists())
 
     def test_expired_or_unrelated_calls_do_not_block(self):
         item = dict(file_path=self.src("One.java"), content="class One {}")
@@ -135,17 +130,18 @@ class WriteEntry(PipelineBase):
             self.assertEqual(result["permissionDecision"], "deny")
             self.assertIn("标准", result["permissionDecisionReason"])
         test = dict(file_path=self.src("Payment.java", test=True), content="@Transactional")
-        self.assertEqual(self.event("PreToolUse", "Write", test)["permissionDecision"], "ask")
+        self.assertEqual(self.event("PreToolUse", "Write", test), {})
         self.assertFalse(verification.is_test_file("src/test/../main/java/FooTest.java"))
         self.assertFalse(verification.is_test_file("PaymentTest.java"))
 
     def test_write_events_require_matching_success_and_actual_change(self):
         args = {"file_path": "One.java", "content": "class One {}"}
+        self.assertEqual(self.t("new", "--name", "receipt", "--level", "小", "--reason", "核对回执", "--brief")[0], 0)
         one = Path(self.proj)/"One.java"
         def event(phase, uid, **extra):
             return self.event(phase, "Write", args, tool_use_id=uid, **extra)
         def recorded():
-            return task.session_files("combined", self.proj)[1]
+            return set(task.load_state(task.active_task(self.proj))["files_written"])
         event("PreToolUse", "a")
         one.write_text(args["content"])
         event("PostToolUse", "other")
@@ -195,7 +191,7 @@ class WriteEntry(PipelineBase):
         self.assertEqual(self.check_write("Bash", third), {})
         (Path(self.proj)/"Two.java").write_text("class Two {}\n")
         self.event("PostToolUse", "apply_patch", {"command": plain})
-        self.assertIn("流水线", self.check_write("Bash", third)["permissionDecisionReason"])
+        self.assertEqual(self.check_write("Bash", third), {})
 
 
 class Commands(PipelineBase):

@@ -337,15 +337,13 @@ class TaskCommandTests(PipelineBase):
 
 
 class StageGateTests(PipelineBase):
-    def test_without_a_task_second_distinct_file_is_denied(self):
+    def test_scope_is_based_on_risk_not_previous_edits(self):
         self.assertIsNone(task.gate_decision(self.src(), "s1"))
         self.assertIsNone(task.gate_decision(self.src("Another.java"), "s1"))
         self.perform_write(self.src(), "s1")
         self.assertIsNone(task.gate_decision(self.src(), "s1"))
-        decision, reason = task.gate_decision(self.src("Another.java"), "s1")
-        self.assertEqual(decision, "deny")
-        self.assertIn("rulehub task new", reason)
-        self.assertIn("rulehub task skip", reason)
+        self.assertIsNone(task.gate_decision(self.src("Another.java"), "s1"))
+        self.assertEqual(task.gate_decision(self.src("Another.java"), "s1", standard=True)[0], "deny")
         self.assertIsNone(task.gate_decision(self.src("Another.java"), "other-session"))
 
     def test_non_java_and_non_project_files_are_ignored(self):
@@ -396,15 +394,15 @@ class StageGateTests(PipelineBase):
         self.assertTrue(task.tests_allowed(self.src(test=True), "s"))
         for other in ("", "other"):
             self.assertIsNone(task.active_task(self.proj, other))
-            self.assertFalse(task.tests_allowed(self.src(test=True), other))
+            self.assertTrue(task.tests_allowed(self.src(test=True), other))
             self.perform_write(self.src("A.java"), other)
             os.remove(self.src("A.java"))
-            self.assertEqual(task.gate_decision(self.src("B.java"), other)[0], "deny")
+            self.assertEqual(task.gate_decision(self.src("B.java"), other, standard=True)[0], "deny")
         self.assertEqual(self.t("end-skip", "--session-id", "other")[0], 2)
         self.assertEqual(self.t("skip", "--reason", "重复跳过", "--session-id", "s")[0], 2)
         self.assertEqual(self.t("end-skip", "--session-id", "s")[0], 0)
         self.assertIsNone(task.active_task(self.proj, "s"))
-        self.assertFalse(task.tests_allowed(self.src(test=True), "s"))
+        self.assertEqual(task.gate_decision(self.src(), "s", standard=True)[0], "deny")
         self.assertEqual(self.t("end-skip", "--session-id", "s")[0], 2)
         self.assertEqual(self.t("skip", "--reason", " ")[0], 2)
 
@@ -429,7 +427,7 @@ class StageGateTests(PipelineBase):
         state = {"project": self.proj, "name": "skip", "level": "跳过", "created": task.time.time(), "done": False}
         task.save_state(old, state)
         self.assertIsNone(task.active_task(self.proj, "s"))
-        self.assertFalse(task.tests_allowed(self.src(test=True), "s"))
+        self.assertEqual(task.gate_decision(self.src(), "s", standard=True)[0], "deny")
         self.assertEqual(self.t("end-skip", "--session-id", "s")[0], 2)
         self.new("小")
         self.assertEqual(state, task.load_state(old))
@@ -464,14 +462,10 @@ class StageGateTests(PipelineBase):
         self.assertEqual(task.active_task(alias, "s"), ordinary)
         self.assertNotEqual(self.new("小"), ordinary)
 
-    def test_session_cache_is_confined_and_same_project_uses_one_key(self):
-        alias = os.path.join(self.tmp.name, "alias")
-        os.symlink(self.proj, alias)
-        key = "../session/example"
-        sf, _ = task.session_files(key, self.proj)
-        self.assertEqual(os.path.dirname(sf), os.path.join(task.cache_dir(), "sessions"))
-        self.assertEqual(task.session_files(key, alias)[0], sf)
-        self.assertNotIn("example", sf)
+    def test_ordinary_edits_do_not_persist_a_session_inventory(self):
+        self.perform_write(self.src(), "../session/example")
+        self.assertFalse(os.path.exists(os.path.join(task.cache_dir(), "sessions")))
+        self.assertIsNone(task.write_context(self.src(), "../session/example"))
 
     def test_task_state_files_are_protected_but_documents_are_not(self):
         tpath = self.new("小")
@@ -520,12 +514,14 @@ class HookIntegrationTests(PipelineBase, HookRunner):
         self.assertEqual(self.patch("secret_guard.py", multi + "\n+" + key)["permissionDecision"], "deny")
         self.assertIsNone(self.patch("secret_guard.py", "*** Update File: a.txt\n@@\n-" + key + "\n+removed"))
 
-    def test_protected_rename_and_multi_file_denial_leave_no_session_residue(self):
+    def test_multi_file_edits_still_check_every_target_and_protected_renames(self):
         target = os.path.join(self.docs, "some", "state.json")
         move = "*** Update File: a.txt\n*** Move to: " + target + "\n@@\n-a\n+b"
         self.assertEqual(self.patch("stage_gate.py", move)["permissionDecision"], "deny")
         multi = "*** Add File: A.java\n+class A {}\n*** Add File: B.java\n+class B {}"
-        self.assertEqual(self.patch("stage_gate.py", multi)["permissionDecision"], "deny")
+        self.assertIsNone(self.patch("stage_gate.py", multi))
+        risky = multi.replace("class B", "@Transactional class B")
+        self.assertEqual(self.patch("stage_gate.py", risky)["permissionDecision"], "deny")
         self.assertIsNone(self.patch("stage_gate.py", "*** Add File: C.java\n+class C {}"))
 
     def test_direct_high_risk_edit_cannot_be_classified_as_simple(self):
@@ -546,31 +542,30 @@ class HookIntegrationTests(PipelineBase, HookRunner):
         self.assertTrue(task.validate_api(text.replace("不适用，纯 SQL 优化", "不适用")))
         self.assertTrue(task.validate_api(text.replace("- src/main/java/com/shop/OrderController.java", "")))
 
-    def test_stage_gate_script_denies_second_file(self):
-        self.assertIsNone(self.hook("stage_gate.py", self.src()))
-        self.assertIsNone(self.hook("stage_gate.py", self.src("Two.java")))
+    def test_stage_gate_checks_risk_even_after_an_ordinary_write(self):
         self.perform_write(self.src(), "hs")
-        got = self.hook("stage_gate.py", self.src("Two.java"))
+        self.assertIsNone(self.hook("stage_gate.py", self.src("Two.java")))
+        got = self.hook("stage_gate.py", self.src("Two.java"), content="@PostMapping")
         self.assertEqual(got["permissionDecision"], "deny")
-        self.assertIn("后端开发流水线闸门", got["permissionDecisionReason"])
 
     def test_both_hooks_limit_skip_to_matching_session(self):
-        test_file = self.src(test=True, name="OrderTest.java")
+        test_file = os.path.join(self.proj, "src/test/resources/data.xml")
         self.assertEqual(self.t("skip", "--reason", "直接做", "--session-id", "other")[0], 0)
         self.assertEqual(self.hook("java_guard.py", test_file)["permissionDecision"], "ask")
         self.perform_write(self.src("One.java"), "hs")
-        self.assertEqual(self.hook("stage_gate.py", self.src("Two.java"))["permissionDecision"], "deny")
+        self.assertEqual(self.hook("stage_gate.py", self.src("Two.java"), content="@Transactional")["permissionDecision"], "deny")
         self.assertEqual(self.t("skip", "--reason", "直接做", "--session-id", "hs")[0], 0)
         self.assertIsNone(self.hook("java_guard.py", test_file))
-        self.assertIsNone(self.hook("stage_gate.py", self.src("Two.java")))
+        self.assertIsNone(self.hook("stage_gate.py", self.src("Two.java"), content="@Transactional"))
         self.assertEqual(self.t("end-skip", "--session-id", "hs")[0], 0)
         self.assertEqual(self.hook("java_guard.py", test_file)["permissionDecision"], "ask")
-        self.assertEqual(self.hook("stage_gate.py", self.src("Two.java"))["permissionDecision"], "deny")
+        self.assertEqual(self.hook("stage_gate.py", self.src("Two.java"), content="@Transactional")["permissionDecision"], "deny")
 
     def test_java_guard_stops_asking_about_tests_once_the_task_allows_them(self):
         test_file = self.src(test=True, name="OrderTest.java")
-        self.assertEqual(self.hook("java_guard.py", test_file)["permissionDecision"], "ask")
+        self.assertIsNone(self.hook("java_guard.py", test_file))
         tpath = self.new("小")
+        self.assertEqual(self.hook("java_guard.py", test_file)["permissionDecision"], "ask")
         write(os.path.join(tpath, "prd.md"), prd("小"))
         self.advance_ok(tpath, "prd")
         self.assertIsNone(self.hook("java_guard.py", test_file))

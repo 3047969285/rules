@@ -125,7 +125,7 @@ def plugin_issues(home, clients):
         version = json.loads((repo/manifest).read_bytes()).get("version")
         if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
             return ["插件清单版本无效"]
-        paths = [manifest, "bin/rulehub", "hooks/hooks.json"]
+        paths = [manifest, "bin/rulehub", "hooks/hooks.json", "rulehub/JavaStructure.java", "rulehub/frontend.cjs"]
         for folder in ("rulehub", "hooks"):
             paths.extend(p.relative_to(repo).as_posix() for p in (repo/folder).glob("*.py"))
         expected = {rel: (repo/rel).read_bytes() for rel in paths}

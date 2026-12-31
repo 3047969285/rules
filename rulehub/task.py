@@ -496,25 +496,16 @@ def entry_matches(entry, path, project):
 
 
 def tests_allowed(path, session_id=""):
-    """已有任务且需求或接口阶段已通过 此时写测试文件不必再询问"""
+    """普通工程可直接补回归测试，已登记任务仍按当前阶段校验。"""
     proj = project_root(path)
     t = active_task(proj, session_id) if proj and root_available() else None
     if not t:
-        return False
+        return bool(proj and path.endswith(".java") and is_test_file(path))
     state = load_state(t)
     return state["level"] == "跳过" or state.get("brief", False) or ("prd" if state["level"] == "小" else "api") in state["stages"]
 
 
-def session_files(session_id, proj):
-    key = session_key(session_id) or "nosession"
-    path = os.path.join(cache_dir(), "sessions", f"{key}-{sha(os.path.realpath(proj))[:16]}.json")
-    try:
-        return path, set(json.loads(read(path)))
-    except ValueError:
-        return path, set()
-
-
-def gate_decision(path, session_id="", *, standard=False, multiple=False, preview=False):
+def gate_decision(path, session_id="", *, standard=False, preview=False):
     """写文件前的阶段闸门 返回 (deny, 原因) 或 None 表示不表态"""
     real = os.path.realpath(path)
     root = os.path.realpath(devdocs_root())
@@ -534,14 +525,7 @@ def gate_decision(path, session_id="", *, standard=False, multiple=False, previe
     if t is None:
         if standard:
             return "deny", "本次涉及接口、事务或 Mapper SQL。请按标准变更确认方案并建任务。"
-        if multiple:
-            return "deny", "同一次补丁修改多个源文件，请先按小型或标准变更建任务。"
-        _, written = session_files(session_id, proj)
-        if real in written or not written:
-            return None
-        return "deny", ("本次会话已改过一个源文件，现在要改第二个，说明不是极简改动。请先判断难度并建任务：\n"
-                        'rulehub task new --project "' + proj + '" --name <任务名> --level 小|标准 --reason "<难度理由>"\n'
-                        '用户明确要求直接做时：rulehub task skip --project "' + proj + '" --reason "<原因摘要>" --session-id "<当前会话标识>"')
+        return None
     state = load_state(t)
     if state["level"] == "跳过":
         return None
@@ -575,7 +559,7 @@ def write_context(path, session, text=""):
         return None
     active = active_task(project, session)
     if not active:
-        return Path(session_files(session, project)[0])
+        return None
     state = load_state(active)
     if state["level"] == "跳过" or (is_test_file(path) and not state.get("brief")):
         return None
@@ -584,10 +568,7 @@ def write_context(path, session, text=""):
 
 def record_writes(target, paths):
     original = files.read(target)
-    if target.name == "state.json":
-        state = review_run.parse_evidence(original.decode())
-        state["files_written"] = sorted(set(state["files_written"]) | paths)
-        state["last_source_write"] = time.time()
-    else:
-        state = sorted(set(json.loads(original or b"[]")) | paths)
+    state = review_run.parse_evidence(original.decode())
+    state["files_written"] = sorted(set(state["files_written"]) | paths)
+    state["last_source_write"] = time.time()
     files.commit({target: original}, {target: json.dumps(state, ensure_ascii=False, indent=1).encode()})

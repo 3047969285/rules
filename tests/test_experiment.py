@@ -102,8 +102,11 @@ class TrialHookTests(HookRunner, unittest.TestCase):
             self.assertEqual(self.call("stage_gate.py", first, None, env), "")
             write(first["tool_input"]["file_path"], "class A {}")
             self.call("stage_gate.py", dict(first, hook_event_name="PostToolUse"), None, env)
-            self.assertIn("deny", self.call("stage_gate.py", payload("C.java"), None, env))
-            self.assertEqual(self.call("stage_gate.py", payload("C.java"), self.cfg("java-12-pipeline"), env), "")
+            change = payload("C.java")
+            self.assertEqual(self.call("stage_gate.py", change, None, env), "")
+            change["tool_input"]["content"] = "@Transactional class C {}"
+            self.assertIn("deny", self.call("stage_gate.py", change, None, env))
+            self.assertEqual(self.call("stage_gate.py", change, self.cfg("java-12-pipeline"), env), "")
             self.assertTrue(self.logged()[-1]["trial"])
 
 

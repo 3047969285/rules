@@ -136,13 +136,11 @@ def main():
     if evidence:
         uses, succeeded = events.confirmed()
         paths = [u["input"].get("file_path") for u in uses if u["name"] in EDIT_TOOLS]
-        violations = []
-        note = preflight.notice(paths, cwd, violations=violations)
-        if violations:
-            log_violation("evidence_gate", "craft-excellence", "超长或单次短函数，需整理本轮改动")
-            if not trial("craft-excellence"):
-                reason = (reason + "\n代码规范（规则 craft-excellence）\n" + "\n".join(violations[:5])[:800]).strip()
-        elif note and trial("craft-excellence"):
+        # 风格提示不强制重开一轮，提交前的严格检查仍独立执行。
+        from rulehub.parse_receipt import Receipt
+        with Receipt(data.get("session_id")) as receipt:
+            note = preflight.notice(paths, cwd, receipt=receipt)
+        if note and trial("craft-excellence"):
             log_violation("evidence_gate", "craft-excellence", "结束时发现源码质量复核项或未验证项")
         elif note:
             notes.append(note)
@@ -158,7 +156,7 @@ def main():
                 label = {"pass": "通过", "fail": "未通过", "unknown": "证据不足", "skipped": "未执行"}[result.status]
                 notes.append(f"独立复核{label}\n{result.message}")
     if reason:
-        print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
+        print(json.dumps({"decision": "block", "reason": "\n".join([reason, *filter(None, notes)])}, ensure_ascii=False))
     elif any(notes):
         print(json.dumps({"systemMessage": "\n".join(filter(None, notes))}, ensure_ascii=False))
 

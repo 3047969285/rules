@@ -67,10 +67,18 @@ def changes(data):
                 files[-1]["deleted"] = True
             if line.startswith("*** Delete File: "):
                 item["deleted"] = True
+            if line.startswith("*** Update File: ") and path.endswith((".java", ".xml")):
+                item["_hunks"] = [[]]
             files.append(item)
         elif line == "*** End Patch":
             break
-        elif item is not None and line.startswith(("+", "-")):
+        elif item is not None and "_hunks" in item:
+            if line.startswith("@@"):
+                item["_hunks"].append([])
+            elif line.startswith((" ", "+", "-")):
+                item["_hunks"][-1].append(line)
+        if item is not None and line.startswith(("+", "-")):
             item["add" if line[0] == "+" else "remove"].append(line[1:])
     return [{"file_path": f["file_path"], "new_string": "\n".join(f["add"]),
+             **({"_hunks": f["_hunks"]} if "_hunks" in f else {}),
              "old_string": "\n".join(f["remove"]), **({"deleted": True} if f.get("deleted") else {})} for f in files]

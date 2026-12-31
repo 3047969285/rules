@@ -30,7 +30,7 @@ class ProfileFixture(unittest.TestCase):
             dest = self.home/compiler.targets.codex_path(name)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)
-        self.env=dict(os.environ,CODEX_HOME=str(self.home))
+        self.env=dict(os.environ,CODEX_HOME=str(self.home),RULEHUB_CONFIG=str(self.home/"config.json"))
 
     def call(self,action,ok=True):
         p=subprocess.run(["/usr/bin/python3","-B",str(compiler.HERE/"profile.py"),action],env=self.env,
@@ -617,12 +617,25 @@ class Installation(ProfileFixture):
                               + b"\n" + altered)
         self.call("check", ok=False)
 
+    def test_in_place_update_keeps_existing_history(self):
+        config = self.home/"update.json"
+        config.write_text('{"backup_on_update": false}')
+        self.env["RULEHUB_CONFIG"] = str(config)
+        self.call("deploy")
+        original = self.dest.read_bytes()
+        self.base.write_text("local\n" + self.base.read_text())
+        self.call("deploy")
+        self.assertNotEqual(self.dest.read_bytes(), original)
+        self.assertFalse(list(self.home.glob("ruleprofile-backup-*")))
+        self.call("check")
+
     def test_full_code_policy_is_retained(self):
         self.call("deploy")
         policy = self.base.read_text().split("## 代码规范\n", 1)[1].split("\n## ", 1)[0].strip()
         detail = (self.home/"skills/rs-quality-gate-advisor/SKILL.md").read_text()
         self.assertNotIn("60 行", policy)
-        self.assertIn("quality-gate-advisor", policy)
+        self.assertNotIn("代码改动查 quality-gate-advisor", policy)
+        self.assertIn("共用实现和默认值", policy)
         self.assertEqual(self.dest.read_text().count(policy), 1)
         for clause in ("60 行是复核提示", "严格验收不加 --review-length",
                        "形参或调用实参分行写按 1 行算", "禁止把只用一次的一两行"):

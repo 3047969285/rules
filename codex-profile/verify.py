@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory() as tmp:
     out=d/'AGENTS.override.md'
     def call(enable=True,ok=True):
         r=subprocess.run([sys.executable,'-B',str(here/'profile.py'),'deploy' if enable else 'restore'],
-                         cwd=d,env=dict(os.environ,HOME=tmp,CODEX_HOME=tmp),capture_output=True,timeout=10)
+                         cwd=d,env=dict(os.environ,HOME=tmp,CODEX_HOME=tmp,RULEHUB_CONFIG=str(d/"config.json")),capture_output=True,timeout=10)
         assert (r.returncode==0)==ok,r
     call(); call()
     assert (d/'hooks.json').is_file() and len(list(d.glob('local-codex-router-*.py')))==1
@@ -29,7 +29,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert header==f"<!-- codex-profile-v4 {hashlib.sha256(body).hexdigest()} {hashlib.sha256(base.read_bytes()).hexdigest()} -->".encode()
     assert b'<!-- rulehub:begin -->' not in body
     assert out.read_bytes() == build(base.read_bytes())
-    assert "quality-gate-advisor" in body.decode() and "最多 60 行" not in body.decode()
+    assert "代码改动查 quality-gate-advisor" not in body.decode() and "最多 60 行" not in body.decode()
+    assert "60 行是复核提示" in (root/"skills/rs-quality-gate-advisor/SKILL.md").read_text()
     pipeline = (root/targets.codex_path(targets.PIPELINE)).read_text()
     assert "09-checklist" in pipeline and "编译成功" in pipeline
     for name in required_java():

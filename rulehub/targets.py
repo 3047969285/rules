@@ -101,7 +101,7 @@ def render_codex(rules):
             refs.append("references/" + Path(key).name)
     if refs:
         out[codex_path(PIPELINE)] += ("\n\n## 按需参考\n\n按本次影响选读下列相对路径。"
-            "交付复核查 09。\n\n" + "".join("- " + ref + "\n" for ref in sorted(refs)))
+            "已核实的内容无需重读。\n\n" + "".join("- " + ref + "\n" for ref in sorted(refs)))
     return out
 
 

@@ -230,7 +230,7 @@ class CodexAgentsTests(Base):
         installed = cache/release
         self.assertEqual(audit.plugin_issues(self.home, []), [])
         self.assertIn("codex",audit.plugin_issues(self.home, ["codex"])[0])
-        for rel in (manifest, "bin/rulehub", "hooks/hooks.json"):
+        for rel in (manifest, "bin/rulehub", "hooks/hooks.json", "rulehub/JavaStructure.java", "rulehub/frontend.cjs"):
             write(str(installed/rel), (repo/rel).read_text())
         for folder in ("rulehub", "hooks"):
             for path in (repo/folder).glob("*.py"):
@@ -572,6 +572,15 @@ class StopGateTests(HookRunner, unittest.TestCase):
 
 
 class HistoryTests(Base):
+    def test_in_place_sync_validates_source_without_saving_history(self):
+        path = os.path.join(self.home, "update.json")
+        write(path, '{"backup_on_update": false}')
+        with mock.patch.dict(os.environ, RULEHUB_CONFIG=path):
+            self.assertEqual(self.sync()[0], 0)
+            self.assertFalse(history.list_snapshots(self.home))
+            with mock.patch.object(history, "collect", side_effect=[{"a": b"1"}, {"a": b"2"}]):
+                self.assertNotEqual(self.sync()[0], 0)
+
     def test_snapshot_only_on_change_and_restore(self):
         self.assertEqual(self.sync()[0], 0)
         self.assertEqual(len(history.list_snapshots(self.home)), 1)

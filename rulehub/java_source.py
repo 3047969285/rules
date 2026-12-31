@@ -2,6 +2,7 @@
 from base64 import b64encode
 from bisect import bisect_left
 from pathlib import Path
+import hashlib
 import os
 import re
 import shutil
@@ -61,15 +62,9 @@ def coordinates(lines, text):
     return members, boundaries
 
 
-def parse(sources, *, errors=None):
-    if not sources:
-        return {}
-    executable = os.environ.get("RULEHUB_JAVA") or shutil.which("java")
-    if not executable or not Path(executable).is_absolute():
-        raise ValueError("Java 未核验，请设置独立 JDK 17 或更新版的 RULEHUB_JAVA 绝对路径")
-    driver = Path(__file__).with_name("JavaStructure.java").resolve()
+def run_batch(executable, driver, texts):
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP")}
-    data = b"".join(b64encode(text.encode())+b"\n" for text in sources.values())
+    data = b"".join(b64encode(text.encode())+b"\n" for text in texts)
     try:
         cmd = [executable, "-XX:+IgnoreUnrecognizedVMOptions", "-XX:TieredStopAtLevel=1",
                "-Dfile.encoding=UTF-8", "--source", "17", str(driver)]
@@ -77,15 +72,60 @@ def parse(sources, *, errors=None):
         blocks = proc.stdout.decode().replace("\r\n", "\n").split("!END!\n")
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         blocks = []
-    if len(blocks) != len(sources)+1 or blocks[-1] or proc.returncode:
+    if len(blocks) != len(texts)+1 or blocks[-1] or proc.returncode:
         raise ValueError("Java 语法树解析失败，未完成检查。请核对 JDK 17+ 或 RULEHUB_JAVA")
+    return blocks[:-1]
+
+
+def parser_stamp(executable, driver):
+    """解析器或工具链变动时失效。无法核对版本时不读取回执。"""
+    try:
+        binary = Path(executable).resolve(strict=True)
+        info = binary.stat()
+        if not os.access(binary, os.X_OK):
+            return None
+        stamp = (binary, info.st_size, info.st_mtime_ns, info.st_ino, info.st_ctime_ns)
+        return hashlib.sha256(repr(stamp).encode()+driver.read_bytes()+Path(__file__).read_bytes()).digest()
+    except OSError:
+        return None
+
+
+def parse(sources, *, errors=None, receipt=None):
+    if not sources:
+        return {}
+    executable = os.environ.get("RULEHUB_JAVA") or shutil.which("java")
+    if not executable or not Path(executable).is_absolute():
+        raise ValueError("Java 未核验，请设置独立 JDK 17 或更新版的 RULEHUB_JAVA 绝对路径")
+    driver = Path(__file__).with_name("JavaStructure.java").resolve()
+    stamp = parser_stamp(executable, driver) if receipt and receipt.folder else None
+    ready, pending = {}, {}
+    for text in dict.fromkeys(sources.values()):
+        key = hashlib.sha256(stamp+text.encode()).hexdigest() if stamp else None
+        block = receipt.load(key, text) if key else None
+        if block is not None:
+            try:
+                ready[text] = coordinates(block.splitlines(), text)
+                continue
+            except (ValueError, IndexError):
+                pass
+        pending[text] = key
+    if pending:
+        for text, block in zip(pending, run_batch(executable, driver, pending)):
+            try:
+                ready[text] = coordinates(block.splitlines(), text)
+            except (ValueError, IndexError) as error:
+                ready[text] = str(error)
+            else:
+                if pending[text]:
+                    receipt.save(pending[text], text, block)
     parsed = {}
-    for path, block in zip(sources, blocks):
-        try:
-            parsed[path] = coordinates(block.splitlines(), sources[path])
-        except (ValueError, IndexError) as error:
-            detail = f"{path.name} {error}"
+    for path, text in sources.items():
+        value = ready[text]
+        if isinstance(value, str):
+            detail = f"{path.name} {value}"
             if errors is None:
-                raise ValueError(detail) from None
+                raise ValueError(detail)
             errors.append(detail)
+        else:
+            parsed[path] = value
     return parsed
