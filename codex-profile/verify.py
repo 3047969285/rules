@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (root/targets.codex_path(name)).read_bytes().strip(), name
     call(False); call(False)
     assert not (d/'hooks.json').exists() and not any(d.glob('local-codex-router-*.py'))
-    assert not out.exists() and len(list(d.glob('ruleprofile-backup-*/AGENTS.override.md')))==1
+    assert not out.exists() and not any(d.glob('ruleprofile-backup-*'))
     out.write_text('existing');call(True,False);call(False,False)
     assert out.read_text()=='existing'
     out.rename(d/'existing')

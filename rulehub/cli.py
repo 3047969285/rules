@@ -6,7 +6,7 @@ import sys
 
 from . import targets as T, preflight, privacy, quality, release, review_run, __version__
 from . import audit, files as managed, enforcers, experiment, export, history, launchd, package, status, task
-from .config import TRIAL_TTL, config, read_violations, reviewers, trial_rules
+from .config import TRIAL_TTL, backups_enabled, config, read_violations, reviewers, trial_rules
 from .importer import ImportFailed, RuleDraft, plan_import
 from .model import ALWAYS_BUDGET, always_bytes, duplicate_lines, fix_source, load_rules
 
@@ -106,7 +106,7 @@ def cmd_sync(args):
         except errors as exc:
             failed.append(f"{os.path.basename(root)}: {exc}")
     if not args.dry_run and prepared:
-        if config().get("backup_on_update") is not False:
+        if backups_enabled():
             history.snapshot(src, args.home, expected=original)
         elif history.collect(src) != original:
             raise managed.Conflict("预检期间规则源已改变，请重新核对后再试")
@@ -331,12 +331,13 @@ def cmd_history(args):
 
 def cmd_restore(args):
     if not args.yes:
-        raise Fatal("回滚会替换分册及快照内受管清单和说明，先留保险快照。确认请加 --yes")
+        raise Fatal("回滚会替换分册及快照内受管清单和说明。确认请加 --yes")
     try:
         count, safety = history.restore(resolve_source(args.source), args.home, args.snapshot)
     except KeyError:
         raise Fatal(f"没有快照 {args.snapshot} 用 history 查看")
-    print(f"已恢复 {count} 个文件 回滚前的状态保存在快照 {safety or '(与最近快照相同)'}\n下一步: rulehub sync")
+    print(f"已恢复 {count} 个文件。" + (f"原状态已保存到 {safety}。" if safety else "未创建新快照。"))
+    print("运行 rulehub sync 同步到客户端")
     return 0
 
 

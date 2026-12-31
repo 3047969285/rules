@@ -46,6 +46,11 @@ def config(*, strict=False):
     raise ValueError("无法核验本地配置，停止个人交付")
 
 
+def backups_enabled():
+    """跨客户端使用同一开关。只有明确启用时才写历史副本。"""
+    return config(strict=True).get("backup_on_update") is True
+
+
 def enabled(name):
     """复核员自己的子进程里所有钩子一律关闭 避免递归"""
     if os.environ.get("RULEHUB_REVIEW"):

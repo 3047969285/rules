@@ -665,7 +665,8 @@ class Installation(ProfileFixture):
         body = b"previous entry\n"
         original = f"<!-- codex-profile-v3 {lifecycle.digest(body)} {lifecycle.digest(self.base.read_bytes())} -->\n".encode()+body
         self.dest.write_bytes(original)
-        with patch.dict(lifecycle.RELEASES, {lifecycle.digest(script): "v3"}), patch.multiple(
+        with patch.object(compiler, "backups_enabled", return_value=True), \
+                patch.dict(lifecycle.RELEASES, {lifecycle.digest(script): "v3"}), patch.multiple(
                 compiler, HOME=self.home, BASE=self.base, OUT=self.dest):
             previous = lifecycle.router_files(self.home, script)
             for path,data in previous.items():

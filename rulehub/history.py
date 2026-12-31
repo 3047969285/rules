@@ -9,6 +9,7 @@ import tempfile
 import time
 
 from . import files
+from .config import backups_enabled
 from .model import load_rules
 
 CONTROL = {"enforcers.json", "rule-manifest.json", "00-总纲与清单/rule-manifest.json",
@@ -151,8 +152,10 @@ def restore(src, home, name):
         rules, issues = load_rules(tmp)
         if not rules or any(level == "error" for level, _, _ in issues):
             raise files.Conflict("目标快照规则或清单无效，已保留当前文件")
-    safety = snapshot(src, home, keep=None) if any(k.endswith(".mdc") for k in old) else None
+    save = backups_enabled()
+    safety = snapshot(src, home, keep=None) if save and any(k.endswith(".mdc") for k in old) else None
     paths = {k: files.child(src, k) for k in old.keys() | wanted.keys()}
     files.commit({p: old.get(k) for k, p in paths.items()}, {p: wanted.get(k) for k, p in paths.items()})
-    prune(home, src, 30, (safety, name))
+    if save:
+        prune(home, src, 30, (safety, name))
     return sum(k.endswith(".mdc") for k in wanted), safety

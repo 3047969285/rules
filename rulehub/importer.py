@@ -7,6 +7,7 @@ from pathlib import Path
 import os
 import re
 
+from .config import backups_enabled
 from .model import ALWAYS_BUDGET, GLOB_SPLIT, always_bytes, load_rules, normalize, parse
 from .targets import one_line
 from . import files, history, model, targets, export, enforcers
@@ -39,7 +40,7 @@ class ImportPlan:
     summary: str
 
     def apply(self, home):
-        if home and any(k.endswith(".mdc") for k in self.original):
+        if home and backups_enabled() and any(k.endswith(".mdc") for k in self.original):
             history.snapshot(self.src, home, expected=self.original)
         if history.collect(self.src) != self.original:
             raise ImportFailed("预检期间规则源已改变，请重试")

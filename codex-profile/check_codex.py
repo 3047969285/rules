@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as d:
     work=Path(d)/"repo"
     home.mkdir()
     work.mkdir()
-    env=dict(os.environ,HOME=d,CODEX_HOME=str(home))
+    env=dict(os.environ,HOME=d,CODEX_HOME=str(home),RULEHUB_CONFIG=str(home/"config.json"))
     orig=home/"AGENTS.md"
     out=home/"AGENTS.override.md"
     shutil.copyfile(real/"AGENTS.md",orig)
@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory() as d:
     orig.write_bytes(orig.read_bytes()+b'\nLOCAL_NOTE\n')
     invoke("status",False)
     invoke("enable")
-    assert "LOCAL_NOTE" in out.read_text() and any(home.glob("ruleprofile-backup-*/AGENTS.override.md"))
+    assert "LOCAL_NOTE" in out.read_text() and not any(home.glob("ruleprofile-backup-*"))
     old=out.read_bytes()
     orig.write_bytes(orig.read_bytes().replace(b"<!-- rulehub:begin -->", b"<!-- rulehub:begin -->\nchanged"))
     invoke("enable",False)

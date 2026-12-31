@@ -582,6 +582,7 @@ class HistoryTests(Base):
                 self.assertNotEqual(self.sync()[0], 0)
 
     def test_snapshot_only_on_change_and_restore(self):
+        write(self.path(".config", "rulehub", "config.json"), '{"backup_on_update": true}')
         self.assertEqual(self.sync()[0], 0)
         self.assertEqual(len(history.list_snapshots(self.home)), 1)
         self.sync()

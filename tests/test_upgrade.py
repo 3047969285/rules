@@ -159,7 +159,15 @@ class RuleMaintenanceTests(Base):
     def test_default_import_uses_isolated_home(self):
         self.assertEqual(Path.home(), Path(self.home))
         self.assertEqual(run("--source", self.src, "import", str(self.doc))[0], 0)
-        self.assertEqual(len(history.list_snapshots(self.home)), 1)
+        self.assertFalse(history.list_snapshots(self.home))
+
+    def test_restore_without_backups_preserves_only_the_requested_snapshot(self):
+        name = history.snapshot(self.src, self.home)
+        (self.srcdir/"a/core-always.mdc").write_text(ALWAYS + "changed")
+        _, saved = history.restore(self.src, self.home, name)
+        self.assertIsNone(saved)
+        self.assertEqual(history.list_snapshots(self.home), [name])
+        self.assertEqual((self.srcdir/"a/core-always.mdc").read_text(), ALWAYS)
 
     def test_other_source_cannot_prune_or_restore_my_snapshots(self):
         mine = history.snapshot(self.src, self.home, keep=1)

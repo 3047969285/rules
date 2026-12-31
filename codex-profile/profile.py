@@ -10,7 +10,7 @@ from lifecycle import V4_DRIVER, active_router, apply, digest, locked, read, rou
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from rulehub import audit, targets, files
-from rulehub.config import config
+from rulehub.config import backups_enabled
 HOME = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex").expanduser().absolute()
 BASE = HOME/"AGENTS.md"
 OUT = HOME/"AGENTS.override.md"
@@ -146,7 +146,7 @@ def review(accept=""):
 
 def publish(root, before, desired):
     """无备份模式仍校验并发修改，失败时从本次读入的原文恢复。"""
-    if config().get("backup_on_update") is False:
+    if not backups_enabled():
         files.commit(before, desired)
     else:
         apply(root, before, desired)
@@ -258,7 +258,7 @@ def run(action):
         before.update(router)
         desired={p:None for p in reversed(router)}
         desired[OUT]=None
-        apply(HOME,before,desired)
+        publish(HOME, before, desired)
         print("已恢复原始入口。插件同步检查设置保持不变。")
         return
     if action not in ("status","enable","deploy"):

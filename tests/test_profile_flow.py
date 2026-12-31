@@ -187,7 +187,7 @@ class ProfileFlow(unittest.TestCase):
             self.assertEqual(entry.count(clause), 1)
             self.assertEqual(entry.count("主动审查"), 1)
             self.assertEqual(entry.count("立即清理"), 1)
-            for obsolete in ("只读不写入、不建任务", "按反馈迭代到达标", "代码改动查 quality-gate-advisor", "汇总前单列退步", "首交前从用户入口"):
+            for obsolete in ("已有备份", "和回退版本", "只读不写入、不建任务", "按反馈迭代到达标", "代码改动查 quality-gate-advisor", "汇总前单列退步", "首交前从用户入口"):
                 self.assertNotIn(obsolete, entry)
             for term in ("独立构思", "关键差异", "事后编造", "最接近目标的版本", "优先用指定版本",
                          "延续有效目标、约束和未完成事项", "补充要求不清空待验改动", "只问必要决策",
@@ -196,7 +196,8 @@ class ProfileFlow(unittest.TestCase):
                          "本轮修正并复验", "达标后只做收益明确的改进", "不例行写计划",
                          "局部通过不代表整体完成", "用户入口核实最终效果", "声称改善须同条件对照",
                          "复用有效证据", "变化后重验受影响部分", "高风险交付独立复核",
-                         "原地修改，不另建副本、不备份文件", "任务仅需分析或明确要求只读时，不改文件、不建任务。",
+                         "每个项目只维护一个工作目录", "只留最新可用版", "一次性测试产物用完即删",
+                         "原地修改，不另建副本，不设置或生成备份", "任务仅需分析或明确要求只读时，不改文件、不建任务。",
                          "同一任务沿用有效授权和限制，不因追问或重载规则重复确认。", "遵守暂停、撤回及新增限制", "未经明确授权不外传本地内容", "只暂停受阻部分"):
                 self.assertEqual(entry.count(term), 1, term)
 
