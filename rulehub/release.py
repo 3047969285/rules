@@ -55,7 +55,8 @@ def verify(repo, personal, branch, commit, published=False):
 def command(args):
     from . import preflight
     verify(args.repo, args.personal, args.branch, args.commit, args.published)
-    if not args.published and preflight.inspect(Path(args.repo), args.commit+"^", args.commit):
+    if not args.published and preflight.inspect(
+            Path(args.repo), args.commit+"^", args.commit, max_function_lines=args.max_function_lines):
         return 1
     print("已核对 GitHub 远端同名分支和本地提交" if args.published else
           "已核对单个待推提交及远端分支。仍需确认归属、测试、内容和权限，未执行推送。")

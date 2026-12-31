@@ -132,7 +132,7 @@ class ReadabilityTests(HookRunner, unittest.TestCase):
                     text = ("def run():\n"+"    pass\n"*(n-1) if ext == ".py" else
                             "class Example {\n    void run() {\n"+"        work();\n"*(n-2)+"    }\n}\n")
                     path.write_text(text)
-                    self.assertEqual(run("quality", str(path))[0], int(n > 60))
+                    self.assertEqual(run("quality", "--max-function-lines", "60", str(path))[0], int(n > 60))
             path = Path(tmp)/"demo.txt"
             path.write_text("example")
             self.assertEqual(run("quality", str(path))[0], 2)
@@ -172,16 +172,16 @@ class ChangeReviewTests(unittest.TestCase):
 
     def test_only_changed_methods_are_gated_including_deletions(self):
         self.file.write_text(self.file.read_text().replace("return True", "return False"))
-        self.assertEqual(run("quality", str(self.file))[0], 1)
-        self.assertEqual(run("quality", "--changed", str(self.file))[0], 0)
+        self.assertEqual(run("quality", "--max-function-lines", "60", str(self.file))[0], 1)
+        self.assertEqual(run("quality", "--max-function-lines", "60", "--changed", str(self.file))[0], 0)
         self.file.write_text(self.file.read_text().replace("    work(4)\n", ""))
         self.git("add", self.file.name)
-        self.assertEqual(run("quality", "--changed", str(self.file))[0], 1)
+        self.assertEqual(run("quality", "--max-function-lines", "60", "--changed", str(self.file))[0], 1)
 
     def test_untracked_and_non_repository_are_not_silently_skipped(self):
         fresh = self.root / "a [copy].py"
         fresh.write_text(self.original)
-        self.assertEqual(run("quality", "--changed", str(fresh))[0], 1)
+        self.assertEqual(run("quality", "--max-function-lines", "60", "--changed", str(fresh))[0], 1)
         with TemporaryDirectory() as other:
             path = Path(other) / "example.py"
             path.write_text(self.original)
@@ -207,7 +207,7 @@ class ChangeReviewTests(unittest.TestCase):
     def test_java_private_chain_and_record_constructor(self):
         path = self.root / "Order.java"
         path.write_text("record Order(int id) {\n    public Order {\n"+"        work();\n"*59+"    }\n}\n")
-        self.assertEqual(run("quality", str(path))[0], 1)
+        self.assertEqual(run("quality", "--max-function-lines", "60", str(path))[0], 1)
         path.write_text("class Order {\n    private int a(int x) { return b(x); }\n"
                         "    private int b(int x) { return c(x); }\n}\n")
         self.assertIn("转发", run("quality", str(path))[1])

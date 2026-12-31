@@ -19,7 +19,7 @@ def check_lines(lines):
         yield number, line, text
 
 
-def inspect(root, *versions):
+def inspect(root, *versions, max_function_lines=None):
     root = Path(root).resolve(strict=True)
     if not (root/".git").exists():
         raise ValueError("请指定 Git 工作区根目录")
@@ -38,11 +38,11 @@ def inspect(root, *versions):
         return 0
     sources = changes.blobs(root, code)
     ranges = {item.path: item.ranges() for item in code}
-    return quality.inspect_sources(sources, ranges)
+    return quality.inspect_sources(sources, ranges, max_function_lines=max_function_lines)
 
 
 def command(args):
-    return inspect(args.staged, "--cached")
+    return inspect(args.staged, "--cached", max_function_lines=args.max_function_lines)
 
 
 def edited_source(workspace, root, value):

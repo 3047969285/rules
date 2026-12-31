@@ -5,13 +5,13 @@ import os
 import re
 import sys
 from pathlib import Path
-from lifecycle import V4_DRIVER, active_router, apply, digest, locked, read, router_files
+from lifecycle import V4_DRIVER, active_router, apply, canonical_home, digest, locked, read, router_files
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from rulehub import audit, targets, files
 from rulehub.config import backups_enabled
-HOME = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex").expanduser().absolute()
+HOME = canonical_home(Path(os.environ.get("CODEX_HOME") or Path.home()/".codex").expanduser().absolute())
 BASE = HOME/"AGENTS.md"
 OUT = HOME/"AGENTS.override.md"
 START, END = "<!-- rulehub:begin -->", "<!-- rulehub:end -->"

@@ -102,7 +102,7 @@ class InspectionTests(unittest.TestCase):
             f = self.root / ("demo" + ext)
             for size in [60, 61]:
                 f.write_text("const render = (row) => {\n" + "  work(row);\n" * (size-2) + "};\n")
-                self.assertEqual(run("quality", str(f))[0], int(size > 60))
+                self.assertEqual(run("quality", "--max-function-lines", "60", str(f))[0], int(size > 60))
             f.write_text("function broken( {")
             self.assertEqual(run("quality", str(f))[0], 2)
         ts = self.root / "sample.tsx"
@@ -177,7 +177,7 @@ class InspectionTests(unittest.TestCase):
         self.assertNotIn("do-not-print", output)
         ts = self.root / "arrow.ts"
         ts.write_text("const f = <T>\n  (arg: T) => {\n" + "  run();\n" * 58 + "};\n")
-        self.assertEqual(run("quality", str(ts))[0], 1)
+        self.assertEqual(run("quality", "--max-function-lines", "60", str(ts))[0], 1)
 
     def test_empty_or_ambiguous_privacy_input_fails(self):
         with patch("sys.stdin", io.StringIO("")):

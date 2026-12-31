@@ -257,8 +257,6 @@ class NativeReceipt(ProfileFixture):
 
     def change_entry(self, *pairs):
         previous = self.dest.read_bytes()
-        backup = Path(tempfile.mkdtemp(prefix="ruleprofile-backup-",dir=self.home))/self.dest.name
-        backup.write_bytes(previous)
         header, _, body = previous.partition(b"\n")
         changed = body
         for before, after in pairs:
@@ -266,7 +264,7 @@ class NativeReceipt(ProfileFixture):
             changed = changed.replace(before.encode(),after.encode())
         header = header.replace(lifecycle.digest(body).encode(), lifecycle.digest(changed).encode())
         self.dest.write_bytes(header+b"\n"+changed)
-        return backup
+        self.assertFalse(list(self.home.glob("ruleprofile-backup-*")))
 
     def test_update_precedes_native_message_and_never_resends_unchanged_sections(self):
         self.assertIn("## 代码规范",self.submit("first",**self.meta))
@@ -301,11 +299,13 @@ class NativeReceipt(ProfileFixture):
     def test_unreliable_baseline_or_wider_changes_keep_full_delivery(self):
         self.submit("first",**self.meta)
         self.path.write_text(self.native())
-        backup = self.change_entry(("反向验证","反向验证并核实证据"))
-        backup.write_bytes(backup.read_bytes()+b"untrusted")
+        self.change_entry(("反向验证","反向验证并核实证据"))
+        cache = json.loads(self.cache.read_text())
+        next(iter(cache["sections"].values()))[1] = "0"*64
+        self.cache.write_text(json.dumps(cache))
         result=self.submit("next",**self.meta)
         self.assertIn("## 代码规范",result)
-        self.assertNotIn("untrusted",result)
+        self.assertNotIn("0"*64,result)
         self.change_entry(("核实证据","对照证据"),("优先组合","优先用组合"))
         self.assertIn("## 代码规范",self.submit("wider",**self.meta))
         self.change_entry(("对照证据","核实事实"))
@@ -637,7 +637,7 @@ class Installation(ProfileFixture):
         self.assertNotIn("代码改动查 quality-gate-advisor", policy)
         self.assertIn("共用实现和默认值", policy)
         self.assertEqual(self.dest.read_text().count(policy), 1)
-        for clause in ("60 行是复核提示", "严格验收不加 --review-length",
+        for clause in ("60 行是复核提示", "--max-function-lines N",
                        "形参或调用实参分行写按 1 行算", "禁止把只用一次的一两行"):
             self.assertIn(clause, detail)
             self.assertNotIn(clause, self.dest.read_text())

@@ -38,10 +38,10 @@ class Function:
     def length(self):
         return self.end - self.start + 1 - self.folded
 
-    def length_issue(self):
+    def length_issue(self, limit=LIMIT):
         length = self.length
-        if length > LIMIT:
-            return f"{self.start}: {self.name} 共 {length} 行，超过 {LIMIT} 行。先消除重复，再按职责整理，避免碎片化。"
+        if length > limit:
+            return f"{self.start}: {self.name} 共 {length} 行，超过 {limit} 行。按职责与测试覆盖复核，避免按行数拆分。"
 
 
 def java_functions(text, review, classes=None, parsed=None):
@@ -227,7 +227,7 @@ def analyze(path, text, parsed):
     return members, classes
 
 
-def review(source, ranges, duplicates, report, analysis, *, review_length=False):
+def review(source, ranges, duplicates, report, analysis, *, max_function_lines=None):
     path, text, label = source
     members, classes = analysis
     forwarding = {(f.scope, f.name): f.delegate for f in members if f.delegate}
@@ -248,9 +248,9 @@ def review(source, ranges, duplicates, report, analysis, *, review_length=False)
         if not touched:
             continue
         checked += 1
-        if problem := fn.length_issue():
-            if review_length:
-                notes.append((fn.start, "按职责与测试覆盖复核。" + problem))
+        if problem := fn.length_issue(max_function_lines or LIMIT):
+            if max_function_lines is None:
+                notes.append((fn.start, problem.split(": ", 1)[1]))
             else:
                 violations.append(f"{label}:{problem}")
                 failures += 1
@@ -283,7 +283,7 @@ def command(args):
         sources.update(related)
         ranges.update({p: [] for p in related})
         print(f"额外对照 {len(related)} 个已跟踪文件，仅提示重复实现。")
-    return inspect_sources(sources, ranges, report, review_length=args.review_length)
+    return inspect_sources(sources, ranges, report, max_function_lines=args.max_function_lines)
 
 
 def source_labels(paths):
@@ -322,7 +322,9 @@ def analyze_batch(sources, ranges, receipt=None):
     return {p: results[origin] for p, origin in targets.items()}
 
 
-def inspect_sources(sources, ranges, report=None, *, violations=None, review_length=False, receipt=None):
+def inspect_sources(sources, ranges, report=None, *, violations=None, max_function_lines=None, receipt=None):
+    if max_function_lines is not None and (type(max_function_lines) is not int or max_function_lines < 1):
+        raise ValueError("项目函数行数上限必须为正整数")
     report = report or {}
     violations = [] if violations is None else violations
     results = analyze_batch(sources, ranges, receipt)
@@ -335,7 +337,7 @@ def inspect_sources(sources, ranges, report=None, *, violations=None, review_len
         source = (path, text, labels[path])
         total, issues_found, count, issues = review(source, ranges.get(path), duplicates,
                                                      report.get(path, []), results[path],
-                                                     review_length=review_length)
+                                                     max_function_lines=max_function_lines)
         violations.extend(issues)
         checked += total
         failures += issues_found
@@ -347,8 +349,6 @@ def inspect_sources(sources, ranges, report=None, *, violations=None, review_len
             label = "相同实现" if len({raw for _, _, raw in group}) == 1 else "改名后相似实现"
             print("复核" + label, "、".join(name for name, _, _ in group), "核对语义和权限后再决定是否提取。")
             reminders += 1
-    if review_length:
-        print("设计复核，超长只提示。不能据此声明严格检查通过。")
     print(f"检查 {len(results)} 个文件、{checked} 个函数，超长拦截 {failures} 处，单次拆分 {len(violations) - failures} 处，复核提示 {reminders} 处。"
           "Java 使用语法树，单一职责和复用需读代码确认。")
     return int(bool(violations))

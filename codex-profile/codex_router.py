@@ -62,7 +62,7 @@ def cache_identity(path):
     return item.st_dev, item.st_ino, item.st_ctime_ns, item.st_mtime_ns, item.st_size
 
 
-def read_versions(path):
+def read_versions(path, history=None):
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -74,13 +74,16 @@ def read_versions(path):
         if not os.path.samestat(info, os.fstat(f.fileno())):
             raise ValueError("会话版本记录已变化")
         doc = json.loads(f.read(32769))
-    if not isinstance(doc, dict) or set(doc) != {"rulehub-v2"}:
+    if not isinstance(doc, dict) or set(doc) not in ({"rulehub-v2"}, {"rulehub-v2", "sections"}):
         raise ValueError("不是本机版本记录")
     sent = doc["rulehub-v2"]
     if (not isinstance(sent, dict) or len(sent) > LIMIT or
             any(not re.fullmatch("[a-f0-9]{32}", key) or not isinstance(value, str)
                 or not re.fullmatch("(?:(?:native|delta|pending:[a-f0-9]{16}):)?[a-f0-9]{20}", value) for key, value in sent.items())):
         raise ValueError("会话版本记录异常")
+    entries = doc.get("sections")
+    if history is not None and isinstance(entries, dict) and len(entries) <= 3:
+        history.update((v, data) for v, data in entries.items() if valid_index(v, data))
     return sent
 
 
@@ -89,53 +92,56 @@ def emit(message, event="UserPromptSubmit"):
     print(json.dumps(dict(hookSpecificOutput=payload), ensure_ascii=False), flush=True)
 
 
-def changed_section(home, previous, text):
-    """只比较当前受管正文与本会话已知的已校验备份。只返回新版片段。"""
-    if not previous or previous.startswith(("delta:", "pending:")):
+def section_digest(parts):
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def section_index(home, version, text):
+    """仅保留受管章节及边界的摘要，不能从旧缓存读取正文。"""
+    body = (home/"AGENTS.override.md").read_bytes().partition(b"\n")[2]
+    if not hashlib.sha256(body).hexdigest().startswith(version) or body.count(text.encode()) != 1:
         return None
-    stamp = previous.removeprefix("native:").encode()
-    current = (home/"AGENTS.override.md").read_bytes().partition(b"\n")[2]
-    if current.count(text.encode()) != 1:
+    prefix, _, suffix = body.partition(text.encode())
+    parts = re.split(r"(?m)(?=^#{1,2} )", text)
+    titles = [part.partition("\n")[0] for part in parts]
+    if len(parts) > 24 or len(set(titles)) != len(titles):
         return None
-    prefix, _, suffix = current.partition(text.encode())
-    folders = [p for p in home.glob("ruleprofile-backup-*") if not p.is_symlink() and p.is_dir()]
-    for folder in sorted(folders, key=lambda p:p.stat().st_mtime_ns, reverse=True)[:3]:
-        path = folder/"AGENTS.override.md"
-        if path.is_symlink() or not path.is_file():
-            continue
-        info = path.lstat()
-        if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_size > 32768:
-            continue
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-            if not os.path.samestat(info, os.fstat(stream.fileno())):
-                return None
-            header, _, body = stream.read(32769).partition(b"\n")
-        actual = hashlib.sha256(body).hexdigest().encode()
-        if not actual.startswith(stamp) or not re.fullmatch(rb"<!-- codex-profile-v4 "+actual+rb" [a-f0-9]{64} -->",header):
-            continue
-        if not body.startswith(prefix) or not body.endswith(suffix):
-            return None
-        old = body[len(prefix):len(body)-len(suffix)].decode()
-        parts = r"(?m)(?=^#{1,2} )"
-        prior, fresh = re.split(parts, old), re.split(parts, text)
-        titles = [s.partition("\n")[0] for s in fresh]
-        if len(set(titles)) != len(titles) or titles != [s.partition("\n")[0] for s in prior]:
-            return None
-        changed = [new for before, new in zip(prior, fresh) if before != new]
-        if len(changed) == 1 and changed[0].startswith("#") and len(changed[0]) < len(text)//2:
-            return changed[0].strip()
+    boundary = section_digest([prefix.decode(), suffix.decode(), titles])
+    values = [boundary, *(hashlib.sha256(part.encode()).hexdigest() for part in parts)]
+    return values + [section_digest([version, *values])]
+
+
+def valid_index(version, values):
+    return (isinstance(version, str) and re.fullmatch("[a-f0-9]{20}", version)
+            and isinstance(values, list) and 3 <= len(values) <= 26
+            and all(isinstance(x, str) and re.fullmatch("[a-f0-9]{64}", x) for x in values)
+            and values[-1] == section_digest([version, *values[:-1]]))
+
+
+def changed_section(previous, text, index, history):
+    if not previous or previous.startswith(("delta:", "pending:")) or not index:
         return None
+    stamp = previous.removeprefix("native:")
+    prior = history.get(stamp)
+    if not valid_index(stamp, prior) or len(prior) != len(index) or prior[0] != index[0]:
+        return None
+    changed = [i for i, (a, b) in enumerate(zip(prior[1:-1], index[1:-1])) if a != b]
+    if len(changed) == 1:
+        part = re.split(r"(?m)(?=^#{1,2} )", text)[changed[0]]
+        if part.startswith("#") and len(part.encode()) < len(text.encode()) // 2:
+            return part.strip()
     return None
 
 
-def publish(home, version, event, previous=None):
+def publish(home, version, event, previous=None, history=None):
     """完整基线可核实且只有一节改变时按节更新。任何不确定性均回退到完整正文。"""
     current, text = verified_entry(home)
     if current != version:
         return None
     label = f"用户全局偏好 codex-profile-v4 {current}，来源 AGENTS.override.md。"
     try:
-        section = changed_section(home, previous, text) if previous else None
+        index = section_index(home, version, text) if previous and history else None
+        section = changed_section(previous, text, index, history)
     except (ValueError, OSError):
         section = None
     if section:
@@ -278,7 +284,7 @@ def observed_context(home, rows, version, previous):
     return state
 
 
-def deliver(home, version, event, state, previous):
+def deliver(home, version, event, state, previous, history=None):
     if state == "native":
         return "native:"+version
     if state.startswith("pending:"):
@@ -292,7 +298,7 @@ def deliver(home, version, event, state, previous):
             return state
         # 上次仅发出条件提示。经过一轮仍没有原生凭据时，必须恢复完整正文。
     baseline = previous if state == "continuous" and event == "UserPromptSubmit" else None
-    return publish(home, version, event, baseline)
+    return publish(home, version, event, baseline, history)
 
 
 def refresh(home, session, version, event="UserPromptSubmit", transcript=None, turn=None):
@@ -306,9 +312,10 @@ def refresh(home, session, version, event="UserPromptSubmit", transcript=None, t
     path = home/STATE
     with open(__file__, "rb") as driver:
         fcntl.flock(driver, fcntl.LOCK_EX)
+        history = {}
         try:
             initial = cache_identity(path)
-            sent = read_versions(path)
+            sent = read_versions(path, history)
         except (ValueError, OSError, RecursionError):
             sent = None
         previous = sent.get(key) if sent is not None else None
@@ -317,7 +324,7 @@ def refresh(home, session, version, event="UserPromptSubmit", transcript=None, t
         state = context_state(home, session, transcript, version, previous, event, turn)
         if sent is None and state.startswith("pending:"):
             state = "unknown"
-        receipt = deliver(home, version, event, state, previous)
+        receipt = deliver(home, version, event, state, previous, history)
         if not receipt or sent is None or previous == receipt:
             return
         sent.pop(key, None)
@@ -325,16 +332,26 @@ def refresh(home, session, version, event="UserPromptSubmit", transcript=None, t
             del sent[next(iter(sent))]
         sent[key] = receipt
         try:
-            save_versions(path, initial, sent)
+            if receipt in (version, "native:"+version) and version not in history:
+                current, text = verified_entry(home)
+                if current != version:
+                    return
+                index = section_index(home, version, text)
+                if index:
+                    history[version] = index
+            save_versions(path, initial, sent, history)
         except (OSError, ValueError, RecursionError):
             return
 
 
-def save_versions(path, initial, sent):
+def save_versions(path, initial, sent, history=None):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
         pending = Path(tmp.name)
         try:
-            json.dump({"rulehub-v2": sent}, tmp, separators=(",", ":"))
+            record = {"rulehub-v2": sent}
+            if history:
+                record["sections"] = dict(list(history.items())[-3:])
+            json.dump(record, tmp, separators=(",", ":"))
             tmp.flush()
             if cache_identity(path) == initial:
                 pending.replace(path)

@@ -22,6 +22,7 @@ class Health(unittest.TestCase):
             path.write_bytes(data)
         self.key = str(self.hooks)+health.SUFFIX
         self.saved = 'sha256:'+'a'*64
+        self.hashes = {'UserPromptSubmit': self.saved, 'SessionStart': 'sha256:'+'d'*64}
         self.record = ('[hooks.state."'+health.PLUGIN+'"]\nenabled = false\n'
                        '[hooks.state."'+self.key+'"]\ntrusted_hash = "'+self.saved+'"\n')
         self.config.write_text(self.record)
@@ -42,8 +43,33 @@ class Health(unittest.TestCase):
         original.unlink()
         self.assertEqual(health.rule_changes(self.home),['缺失 rs-java-12-pipeline'])
 
+    def test_two_events_cannot_borrow_trust(self):
+        start = str(self.hooks)+health.EVENTS["SessionStart"]
+        self.config.write_text(self.record+'[hooks.state."'+start+'"]\ntrusted_hash = "'+self.saved+'"\n')
+        with patch("health.fingerprint", return_value=self.hashes):
+            result = self.report()
+        self.assertIn("UserPromptSubmit 实际路径信任指纹匹配", result)
+        self.assertIn("SessionStart 实际路径信任指纹不匹配", result)
+
+    def test_same_default_home_yields_identical_commands(self):
+        fake = self.home/"user"
+        fake.mkdir()
+        alias = fake/".codex"
+        alias.symlink_to(self.home, target_is_directory=True)
+        separate = self.home/"other"
+        separate.mkdir()
+        with patch("lifecycle.Path.home", return_value=fake):
+            from_alias = lifecycle.router_files(alias, SOURCE)
+            from_real = lifecycle.router_files(self.home, SOURCE)
+            self.assertEqual(from_alias[alias/"hooks.json"], from_real[self.hooks])
+            self.assertEqual(lifecycle.canonical_home(self.home), alias)
+            self.assertEqual(lifecycle.canonical_home(separate), separate)
+            for entry, content in from_alias.items():
+                entry.write_bytes(content)
+            self.assertEqual(lifecycle.active_router(self.home), from_real)
+
     def test_match_is_not_execution(self):
-        with patch('health.fingerprint',return_value=self.saved):
+        with patch('health.fingerprint',return_value=self.hashes):
             result = self.report()
         self.assertIn('插件同步状态检查已关闭',result)
         self.assertIn('实际会话调用尚未验证',result)
@@ -53,10 +79,10 @@ class Health(unittest.TestCase):
         alias.symlink_to(self.home, target_is_directory=True)
         other = str(alias / "hooks.json") + health.SUFFIX
         self.config.write_text(self.record + '[hooks.state."' + other + '"]\nenabled = false\n')
-        with patch("health.probe", return_value=(self.saved, "实际路径")):
+        with patch("health.probe", return_value=(self.hashes, "实际路径")):
             self.assertIn("信任指纹匹配", health.diagnose(alias, self.files[self.hooks]))
         self.config.write_text(self.record.replace(self.key, other))
-        with patch("health.probe", return_value=(self.saved, "实际路径")):
+        with patch("health.probe", return_value=(self.hashes, "实际路径")):
             self.assertIn("未找到", health.diagnose(alias, self.files[self.hooks]))
 
     def test_alias_match_does_not_certify_a_stale_real_path(self):
@@ -65,7 +91,7 @@ class Health(unittest.TestCase):
         key = str(alias/"hooks.json") + health.SUFFIX
         stale = self.record.replace(self.saved, "sha256:" + "b"*64)
         self.config.write_text(stale+'[hooks.state."'+key+'"]\ntrusted_hash = "'+self.saved+'"\n')
-        with patch("health.probe", return_value=(self.saved, "实际路径")):
+        with patch("health.probe", return_value=(self.hashes, "实际路径")):
             result = health.diagnose(alias, self.files[self.hooks])
         self.assertIn("实际路径", result)
         self.assertIn("别名", result)
@@ -76,12 +102,12 @@ class Health(unittest.TestCase):
         self.assertIn("实际会话调用尚未验证", result)
 
     def test_stale_hash(self):
-        with patch('health.fingerprint',return_value='sha256:'+'b'*64):
+        with patch('health.fingerprint',return_value={'UserPromptSubmit':'sha256:'+'b'*64}):
             self.assertIn('不匹配',self.report())
 
     def test_previous_plugin_not_disabled(self):
         self.config.write_text(self.record.replace('enabled = false','enabled = true'))
-        with patch('health.fingerprint',return_value=self.saved):
+        with patch('health.fingerprint',return_value=self.hashes):
             result = self.report()
             self.assertIn('插件同步状态检查配置已启用',result)
             self.assertIn('入口完整性检查',result)
@@ -105,7 +131,7 @@ class Health(unittest.TestCase):
     def test_change_during_check(self):
         def change(_):
             self.config.write_text('')
-            return self.saved
+            return self.hashes
         with patch('health.fingerprint',side_effect=change):
             self.assertIn('重试',self.report())
 
@@ -145,7 +171,7 @@ class Health(unittest.TestCase):
         self.config.write_text(self.record.replace(self.saved, 'sha256:'+'b'*64) +
                                '[hooks.state."'+alias_key+'"]\ntrusted_hash = "'+self.saved+'"\n')
         before = self.config.read_bytes()
-        with patch("health.probe", side_effect=[(self.saved, "目录别名"), (self.saved, "实际路径")]):
+        with patch("health.probe", side_effect=[(self.hashes, "目录别名"), (self.hashes, "实际路径")]):
             result = health.diagnose(alias, self.files[self.hooks])
         self.assertIn("默认目录使用目录别名，信任指纹匹配", result)
         self.assertIn("指定 CODEX_HOME 使用实际路径，信任指纹不匹配", result)
@@ -157,6 +183,8 @@ class Health(unittest.TestCase):
         original = self.config.read_bytes()
         for explicit in (False,True):
             current, path = health.probe(self.files[self.hooks], explicit)
-            self.assertRegex(current, r"^sha256:[0-9a-f]{64}$")
+            self.assertEqual(set(current), set(health.EVENTS))
+            for digest in current.values():
+                self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
             self.assertIn(path, ("实际路径","目录别名"))
         self.assertEqual(original,self.config.read_bytes())

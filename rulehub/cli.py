@@ -440,7 +440,7 @@ def register_checks(sub):
     reader.add_argument("--changed", action="store_true", help="仅检查所列文件相对 Git HEAD 改动的函数，新文件全检")
     reader.add_argument("--reuse-root", metavar="DIR", help="只读对照同一 Git 工程目录的 Java 或 Python 实现")
     reader.add_argument("--checkstyle-report", metavar="XML", help="读取本次 Java 检查报告，仅提示")
-    reader.add_argument("--review-length", action="store_true", help="仅设计复核时将长度改为提示，保留其他错误和发布检查")
+    reader.add_argument("--review-length", action="store_true", help=argparse.SUPPRESS)
     reader.set_defaults(fn=quality.command)
     local = sub.add_parser("privacy", help="本地扫描标准输入或 Git 暂存新增行，不显示原文")
     inputs = local.add_mutually_exclusive_group(required=True)
@@ -457,6 +457,9 @@ def register_checks(sub):
     git_check.add_argument("--commit", required=True)
     git_check.add_argument("--published", action="store_true")
     git_check.set_defaults(fn=release.command)
+    for command in (reader, gate, git_check):
+        command.add_argument("--max-function-lines", type=int, metavar="N",
+                             help="按项目明确规定的正整数上限拦截。默认超过 60 行只提示")
     s = sub.add_parser("sync")
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--force", action="store_true")

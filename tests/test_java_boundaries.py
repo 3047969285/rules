@@ -20,7 +20,7 @@ class JavaBoundaries(cli.HookRunner, unittest.TestCase):
                     path.write_text("enum Op {\n    "+constant+" {\n"+body+"    };\n    abstract void run();\n}\n")
                     with self.subTest(constant=constant, size=size):
                         code, out, err = cli.run("quality", str(path))
-                        self.assertEqual(code, int(size > 60), err)
+                        self.assertEqual(code, 0, err)
                         self.assertIn("1 个函数", out)
                         if size > 60:
                             self.assertIn("run 共 61 行", out)
@@ -74,8 +74,8 @@ class JavaBoundaries(cli.HookRunner, unittest.TestCase):
             header = 'class Sample { String label = "🌳";\n    @Outer(value = @Middle(inner = @Inner(1)))\n    public void run() {\n'
             path.write_text(header+"        use();\n"*59+"    }\n}\n")
             status, out, _ = cli.run("quality", str(path))
-            self.assertEqual(status, 1)
-            self.assertIn(":3: run 共 61 行", out)
+            self.assertEqual(status, 0)
+            self.assertIn("Sample.java:3 run 共 61 行", out)
             path.write_text("class Sample { void run( { } }")
             self.assertEqual(cli.run("quality", str(path))[0], 2)
 

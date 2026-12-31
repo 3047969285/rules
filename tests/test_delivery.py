@@ -16,14 +16,19 @@ from rulehub import frontend
 
 
 class CodeRules(unittest.TestCase):
-    def test_length_review_does_not_mute_other_findings_or_change_default(self):
+    def test_length_is_advisory_unless_project_sets_a_limit(self):
         with TemporaryDirectory() as folder:
             path = Path(folder)/"sample.py"
             path.write_text("def example():\n" + "    print(1)\n"*60)
             rc, output, _ = run("quality", "--review-length", str(path))
             self.assertEqual(rc, 0)
             self.assertIn("按职责与测试覆盖", output)
-            self.assertEqual(run("quality", str(path))[0], 1)
+            self.assertEqual(run("quality", str(path))[0], 0)
+            self.assertEqual(run("quality", "--max-function-lines", "61", str(path))[0], 0)
+            self.assertEqual(run("quality", "--max-function-lines", "60", str(path))[0], 1)
+            self.assertEqual(run("quality", "--max-function-lines", "0", str(path))[0], 2)
+            path.write_text("def example():\n    pass\n")
+            self.assertEqual(run("quality", "--max-function-lines", "1", str(path))[0], 1)
             path.write_text("def invalid(:")
             self.assertNotEqual(run("quality", "--review-length", str(path))[0], 0)
 
@@ -63,7 +68,7 @@ class CodeRules(unittest.TestCase):
     def report(self, code, suffix=".java", status=0):
         path = self.root / ("Sample" + suffix)
         path.write_text(code)
-        rc, out, err = run("quality", str(path))
+        rc, out, err = run("quality", "--max-function-lines", "60", str(path))
         self.assertEqual(rc, status, err)
         return out
 
@@ -298,7 +303,7 @@ class VersionTests(unittest.TestCase):
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "sample")
 
     def test_tail_deletion_and_sibling_boundary(self):
-        args = ("quality", "--changed", str(self.path))
+        args = ("quality", "--max-function-lines", "60", "--changed", str(self.path))
         self.path.write_text(self.body + "\ndef next_one(): pass\n")
         self.assertEqual(run(*args)[0], 1)
         self.path.write_text(self.body + "    return None\n")
@@ -314,7 +319,7 @@ class VersionTests(unittest.TestCase):
         paths[1].write_text(self.body)
         paths[9].write_text("def good(): return 2\n")
         with patch("subprocess.Popen", wraps=subprocess.Popen) as calls:
-            result, out, err = run("quality", "--changed", *map(str, paths))
+            result, out, err = run("quality", "--max-function-lines", "60", "--changed", *map(str, paths))
         self.assertEqual(result, 1, err)
         self.assertIn("2 个函数", out)
         self.assertLessEqual(calls.call_count, 3)
@@ -338,6 +343,8 @@ class VersionTests(unittest.TestCase):
         self.git("add", "-A")
         self.path.write_text("def ok(): pass\n")
         args = ("preflight", "--staged", str(self.repo))
+        self.assertEqual(run(*args)[0], 0)
+        args += ("--max-function-lines", "60")
         self.assertEqual(run(*args)[0], 1)
         self.git("add", "-A")
         self.path.write_text(self.body)
@@ -356,7 +363,7 @@ class VersionTests(unittest.TestCase):
         self.path.write_text("def short(): pass\n")
         self.git("add", "-A")
         with redirect_stdout(io.StringIO()) as report:
-            self.assertEqual(preflight.inspect(self.repo, "HEAD^", "HEAD"), 1)
+            self.assertEqual(preflight.inspect(self.repo, "HEAD^", "HEAD", max_function_lines=60), 1)
         self.assertIn("超过 60 行", report.getvalue())
         self.assertEqual(run("preflight", "--staged", str(self.repo))[0], 0)
 
@@ -371,7 +378,7 @@ class VersionTests(unittest.TestCase):
         other.write_text(self.body)
         inner("add", "-A")
         inner("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "baseline")
-        args = ("quality", "--changed", str(self.path), str(other))
+        args = ("quality", "--max-function-lines", "60", "--changed", str(self.path), str(other))
         self.assertIn("0 个函数", run(*args)[1])
         other.write_text(self.body.replace("work(8)", "run(8)"))
         code, out, _ = run(*args)
@@ -399,7 +406,8 @@ class VersionTests(unittest.TestCase):
         head = subprocess.check_output(["git","-C",self.repo,"rev-parse","HEAD"], text=True).strip()
         args = ("git-check", "--repo", str(self.repo), "--personal", "demo/repo", "--branch", "main", "--commit", head)
         with patch.object(release, "verify"):
-            self.assertEqual(run(*args)[0], 1)
+            self.assertEqual(run(*args)[0], 0)
+            self.assertEqual(run(*args, "--max-function-lines", "60")[0], 1)
             self.assertEqual(run(*args, "--published")[0], 0)
 
 

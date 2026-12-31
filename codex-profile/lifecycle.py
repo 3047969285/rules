@@ -14,10 +14,11 @@ V4_PREVIOUS_DRIVER = "55e8cec7c901c41811d6e9e22a821de65440bd3821e1388055783c0ffe
 V4_CONTEXT_DRIVER = "bbe06fe425e8a6fa01dc5890568d8a301f65d83486b65927237369eb42b92373"
 V4_NATIVE_DRIVER = "45664f49435ff0c2e964b50e765770b5571082514bfa6486185d7b7ffbd15e71"
 V4_DELTA_DRIVER = "e6d036bf4e96da6b209a4719a0028c07e3afb1661b035f02d7f4f410da8961a2"
-V4_DRIVER = "e50df45dc7c9152b3d835a83a19f469f9ce0cb83d9a6166b4e2217ccd5177ad3"
+V4_DRIVER = "502c551269cdb6f2cfe905d89a0aa1d111af5f7c4ef1693c3f1a634fa36e6c73"
+V4_BACKUP_DRIVER = "e50df45dc7c9152b3d835a83a19f469f9ce0cb83d9a6166b4e2217ccd5177ad3"
 V4_WINDOW_DRIVER = "ad94ac134619cb7f77eb7f8106f16496fd2baf0f3dfd2bc9a2887cd7d4ed10ba"
 V4_DESKTOP_DRIVER = "ea08201044aa4e1e907af1416862c56a32217f5a0b58b4261d7e636ddeb9e500"
-RELEASES = {V4_WINDOW_DRIVER: "v4", V4_DESKTOP_DRIVER: "v4", V4_DELTA_DRIVER: "v4", V4_NATIVE_DRIVER: "v4", V4_CONTEXT_DRIVER: "v4", V3_DRIVER: "v3", V4_ORIGINAL_DRIVER: "v4", V4_PREVIOUS_DRIVER: "v4",
+RELEASES = {V4_BACKUP_DRIVER: "v4", V4_WINDOW_DRIVER: "v4", V4_DESKTOP_DRIVER: "v4", V4_DELTA_DRIVER: "v4", V4_NATIVE_DRIVER: "v4", V4_CONTEXT_DRIVER: "v4", V3_DRIVER: "v3", V4_ORIGINAL_DRIVER: "v4", V4_PREVIOUS_DRIVER: "v4",
             "0af5e3ee1278806c1172ebca3ddd89c4df9748f512388a800bcca673d688244c": "v4",
             "09eccc2f49fc5fbc50b4da9a3e1fe983fb302c1da6f853fb4cced4978b67c1c6": "v4",
             "91811c2bd8a387c76fd5bdf55cc703fd8bd57134fc6468e337a63214c470c52f": "v4",
@@ -39,15 +40,24 @@ def read(path):
     return path.read_bytes() if path.exists() else None
 
 
+def canonical_home(home):
+    """同一默认目录仅生成一条命令，独立配置目录保持独立。"""
+    alias = Path.home()/".codex"
+    if home != alias and alias.is_symlink() and home.is_dir() and home.resolve() == alias.resolve():
+        return alias
+    return home
+
+
 def router_files(home, script):
     stamp = digest(script)
     version = RELEASES.get(stamp)
     if not version:
         raise ValueError("路由脚本未通过版本核验，未写入")
     driver = home / ("local-codex-router-" + stamp[:16] + ".py")
-    handler = {"type": "command", "command": "/usr/bin/python3 -I -B " + shlex.quote(str(driver)), "timeout": 5}
+    command_path = canonical_home(home)/driver.name if stamp == V4_DRIVER else driver
+    handler = {"type": "command", "command": "/usr/bin/python3 -I -B " + shlex.quote(str(command_path)), "timeout": 5}
     config = {"description": "Local Codex routing " + version, "hooks": {"UserPromptSubmit": [{"hooks": [handler]}]}}
-    if stamp in (V4_CONTEXT_DRIVER, V4_NATIVE_DRIVER, V4_DELTA_DRIVER, V4_DESKTOP_DRIVER, V4_WINDOW_DRIVER, V4_DRIVER):
+    if stamp in (V4_CONTEXT_DRIVER, V4_NATIVE_DRIVER, V4_DELTA_DRIVER, V4_DESKTOP_DRIVER, V4_WINDOW_DRIVER, V4_BACKUP_DRIVER, V4_DRIVER):
         config["hooks"]["SessionStart"] = [{"matcher": "^(resume|compact|fork)$", "hooks": [handler]}]
     return {driver: script, home / "hooks.json": (json.dumps(config, ensure_ascii=False, indent=2)+"\n").encode()}
 
@@ -64,9 +74,10 @@ def active_router(home):
     for path in drivers:
         data = read(path)
         if data is not None:
-            expected = router_files(home, data)
-            if path in expected and raw == expected[hook]:
-                return expected
+            for root in dict.fromkeys((home, home.resolve())):
+                expected = router_files(root, data)
+                if root/path.name in expected and raw == expected[root/"hooks.json"]:
+                    return {home/p.name: value for p, value in expected.items()}
     raise ValueError("存在其他 hooks.json 或手工修改，本工具不覆盖。可单独使用精简入口。")
 
 
