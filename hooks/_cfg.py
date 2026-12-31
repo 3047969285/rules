@@ -33,6 +33,11 @@ def emit_decisions(results):
     print(json.dumps({"hookSpecificOutput": out}, ensure_ascii=False))
 
 
+def has_stage_files(inputs):
+    """写后阶段记录只可能由 Java 或 XML 写入产生。"""
+    return any(str(item.get("file_path", "")).lower().endswith((".java", ".xml")) for item in inputs)
+
+
 def changes(data):
     """统一 Claude 文件操作和 Codex 的整段补丁。只把新增行交给内容守卫。"""
     inp = data.get("tool_input") or {}

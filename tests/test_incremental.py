@@ -12,12 +12,23 @@ from unittest.mock import patch
 import test_entrypoints as installed
 import test_rulehub as cli
 from test_pipeline import PipelineBase
-from rulehub import frontend, java_source, quality, preflight
+from rulehub import config, frontend, java_source, quality, preflight, verification
 from rulehub.parse_receipt import Receipt
 
 
 class Scope(PipelineBase):
     event = installed.WriteEntry.event
+
+    def test_mixed_patch_keeps_java_checks(self):
+        java = self.src("Mixed.java")
+        cli.write(java, "class Mixed { void run() {} }")
+        payload = ("*** Begin Patch\n*** Add File: page.ts\n+const count = 1\n"
+                   f"*** Update File: {java}\n@@\n-class Mixed {{ void run() {{}} }}\n"
+                   "+class Mixed { void run() { new Thread(); } }\n*** End Patch")
+        result = self.event("PreToolUse", "apply_patch", {"command": payload})
+        self.assertEqual(result["permissionDecision"], "deny")
+        result = self.event("PostToolUse", "apply_patch", {"command": payload})
+        self.assertIn("JavaDoc", result["additionalContext"])
 
     def test_mapper_formatting_and_semantic_changes(self):
         path = self.src("OrderMapper.xml")
@@ -57,6 +68,20 @@ class Scope(PipelineBase):
 
 
 class Batch(unittest.TestCase):
+    def test_one_config_per_event_and_fresh_next_event(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"settings.json"
+            with patch.dict(os.environ, RULEHUB_CONFIG=str(path)):
+                path.write_text('{"java_scope":["first"]}')
+                with config.event_settings():
+                    path.write_text('{"java_scope":["second"]}')
+                    self.assertEqual(config.config()["java_scope"], ["first"])
+                    self.assertEqual(config.config(strict=True)["java_scope"], ["second"])
+                with config.event_settings():
+                    self.assertEqual(config.config()["java_scope"], ["second"])
+        with patch.object(verification, "project_root", side_effect=AssertionError):
+            self.assertFalse(verification.is_test_file("src/main/java/ExampleTest.java"))
+
     def test_multilanguage_dedup_preserves_each_diagnostic(self):
         source = {Path(n+".py"): "def total():\n"+"    run()\n"*60 for n in ("a","b")}
         source.update({Path(n+".ts"): "function total(){\n"+"  run()\n"*60+"}" for n in ("a","b")})

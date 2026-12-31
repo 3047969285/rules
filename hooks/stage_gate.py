@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from _cfg import changes, emit_decisions, enabled, log_violation, new_text, trial
+from _cfg import changes, emit_decisions, enabled, has_stage_files, log_violation, new_text, trial
 from rulehub import files as managed, java_source, mapper, task
 from stop_gate import failed, obj, tool_result
 from rulehub.task import gate_decision, is_source, is_test_file
@@ -234,7 +234,7 @@ def confirm(pending, data, inputs, session):
 def handle(data, inputs, *, allowed=True):
     if not enabled("stage_gate") or not inputs:
         return
-    if not any(str(item.get("file_path", "")).lower().endswith((".java", ".xml")) for item in inputs):
+    if not has_stage_files(inputs):
         return check(inputs, data.get("session_id", "")) if data.get("hook_event_name") == "PreToolUse" else None
     session = data.get("session_id", "")
     call = data.get("tool_use_id") or data.get("tool_call_id") or data.get("call_id")

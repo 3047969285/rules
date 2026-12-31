@@ -1,4 +1,6 @@
 """配置读取 钩子与命令行共用 文件 ~/.config/rulehub/config.json"""
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import math
 import hashlib
@@ -33,7 +35,23 @@ def parse_config(raw):
     return data
 
 
+_event_settings = ContextVar("rulehub_event_settings", default=None)
+
+
+@contextmanager
+def event_settings():
+    """同一钩子内使用一致的配置。退出即释放，严格校验仍读原文件。"""
+    token = _event_settings.set(config())
+    try:
+        yield
+    finally:
+        _event_settings.reset(token)
+
+
 def config(*, strict=False):
+    current = _event_settings.get()
+    if not strict and current is not None:
+        return current
     try:
         with open(config_path(), encoding="utf-8") as f:
             return parse_config(f.read())

@@ -5,15 +5,16 @@ import os
 import re
 import sys
 
-from _cfg import changes, emit_decisions, enabled, in_scope, log_violation, new_text, trial
+from _cfg import changes, emit_decisions, enabled, has_stage_files, in_scope, log_violation, new_text, trial
 # 命令行补丁和普通命令在客户端可能都叫 Bash。无写入时不加载 Java 和任务模块。
 if __name__ == "__main__":
     data = json.load(sys.stdin)
     inputs = changes(data)
-    if not inputs:
+    if not inputs or (data.get("hook_event_name") == "PostToolUse" and not has_stage_files(inputs)):
         sys.exit(0)
 
-from rulehub import java_source, mapper, quality
+from rulehub import java_source, mapper
+from rulehub.config import event_settings
 from bisect import bisect_right
 from pathlib import Path
 from rulehub.task import tests_allowed
@@ -121,7 +122,8 @@ def post(paths, receipt=None):
         if path.suffix == ".java":
             issues = scan_java(text, parsed.get(path))
             if path in parsed:
-                methods = quality.java_functions(text, False, parsed=parsed[path])
+                from rulehub.quality import java_functions
+                methods = java_functions(text, False, parsed=parsed[path])
                 issues[:0] = [msg for fn in methods if (msg := fn.length_issue())]
         else:
             issues = mapper.issues(text) if is_mapper_xml(str(path), text) else []
@@ -170,4 +172,5 @@ def main(data, inputs, *, combined=False):
 
 
 if __name__ == "__main__":
-    main(data, inputs, combined="--all" in sys.argv[1:])
+    with event_settings():
+        main(data, inputs, combined="--all" in sys.argv[1:])

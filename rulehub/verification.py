@@ -29,6 +29,8 @@ def is_source(path, text=""):
 def is_test_file(path):
     """只以工程内的测试源集确认测试身份，名称不能豁免生产检查。"""
     real = os.path.realpath(os.fspath(path).replace("\\", "/"))
+    if "/src/test/" not in real.replace("\\", "/"):
+        return False
     root = project_root(real)
     name = (os.path.relpath(real, root) if root else real).replace("\\", "/")
     source = re.search(r"(?:^|/)src/(main|test)/(.+)$", name)
